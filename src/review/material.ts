@@ -4,6 +4,7 @@ import { SetupError } from "../config.ts";
 import { planFlows } from "../index/flows.ts";
 import { LandingGit } from "../index/git.ts";
 import { eligible } from "../index/privacy.ts";
+import { ensureIndexed } from "../index/revision.ts";
 import { search } from "../index/search.ts";
 import { sameDependencies } from "../qa/dependencies.ts";
 import { inputs } from "../qa/inputs.ts";
@@ -60,6 +61,7 @@ async function retrieve(
 }
 
 export interface LocalSelection {
+  signal?: AbortSignal;
   diffGoal?: string;
   repository: string;
   requestId: string;
@@ -126,9 +128,9 @@ export async function prepareMaterial(
           : 3;
   const paths = new Map([...changes.paths].sort(([a], [b]) => priority(a) - priority(b)));
   const { lines, omittedFiles } = patch(git, base, head, { ...changes, paths }, local);
-  const plan = modes.some((mode) => mode !== "diff")
-    ? await planFlows(db, git, target, base, head, changes)
-    : undefined;
+  const needsIndex = modes.some((mode) => mode !== "diff");
+  if (local && needsIndex) await ensureIndexed(db, git, base, head, selection.signal);
+  const plan = needsIndex ? await planFlows(db, git, target, base, head, changes) : undefined;
   const qa =
     file && pr !== undefined
       ? browser(file, { pr, target, head, base, scenario: plan?.scenario }, () => {

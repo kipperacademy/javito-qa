@@ -16,6 +16,7 @@ const help = `Usage: sentinela review [--base REF] [--head REF] [--mode diff|con
 
 Default: local diff preflight; origin/main and HEAD in ~/kipperacademy-landing.
 Use local branch names or full lowercase commit SHAs. No fetch or working-tree edits.
+Context and browser auto-index missing commits locally, even in preflight. No embeddings.
 --live permits AI Gateway transfer and charges. --rerun repeats paid work.
 Live browser mode needs --qa FILE (matching local report.json) or --allow-sandbox
 (paid head + equivalent merge base, plus a Gateway-planned, recorded journey when applicable).

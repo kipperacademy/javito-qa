@@ -184,7 +184,7 @@ After [local setup](#local-setup), run `npm run db:migrate` for migration 012, t
 
 Personal reviews retain contact details in eligible changed lines and can include them in saved findings. With `--live`, this can send email addresses, phone numbers and other identifiers to AI Gateway and the model provider. Credential masks, excluded files (including `.env`), shared index masking and PR review redaction still apply. Check the pins before sharing code.
 
-Use the **printed replay command** with pinned SHAs before adding paid flags. `--base` names the target tip, not the merge base. Accepts local `origin/main`, `HEAD`, simple local branch names or full lowercase commit SHAs. No fetch, staged or dirty input. Context and browser require both indexes: run the exact `npm run index` command shown on error from the Sentinela workspace.
+Use the **printed replay command** with pinned SHAs before adding paid flags. `--base` names the target tip, not the merge base. Accepts local `origin/main`, `HEAD`, simple local branch names or full lowercase commit SHAs. No fetch, staged or dirty input. Local `context` and `browser` reviews automatically index the pinned merge base and head in PostgreSQL when missing, even in preflight. Unchanged files are reused across commits and branches. No `npm run index` or `--embed` is needed. `diff` and `show` never build an index. Index failures stop the review before any paid work; fix the error and repeat the same command.
 
 ```sh
 # Phase 7: committed changes in ~/kipperacademy-landing, no PR or GitHub access

@@ -6,7 +6,6 @@ import test from "node:test";
 import { Sandbox } from "@vercel/sandbox";
 import { loadConfig } from "../src/config.ts";
 import { connect } from "../src/db.ts";
-import { buildRevision } from "../src/index/revision.ts";
 import { render } from "../src/review/render.ts";
 import { type ReviewRequest, ReviewService, repository, saved } from "../src/review/service.ts";
 import { landing } from "./landing.ts";
@@ -24,7 +23,6 @@ test("goal: one bounded plan, paired targeted recording, separate verdict, cache
   const path = "src/pages/index.astro";
   const target = commit({ [path]: "<h2>A</h2>" }),
     head = commit({ [path]: "<h2>Conheça os professores</h2>" });
-  for (const sha of [target, head]) await buildRevision(db, repo, sha);
   const service = new ReviewService(db, repo, () => ({
     files: [],
     dependencies: [],
@@ -68,7 +66,7 @@ test("goal: one bounded plan, paired targeted recording, separate verdict, cache
     return { status, steps: [status], video: true, captures: [0, 1] };
   });
   const vm = t.mock.method(Sandbox, "create", sim.create);
-  const pre = await service.execute({ ...input, policy: { live: false } });
+  const pre = await service.execute({ ...input, modes: ["diff"], policy: { live: false } });
   assert.match(render(pre, "terminal"), /Exibir os professores/);
   assert.equal(vm.mock.callCount() + gateway.mock.callCount(), 0);
   const out = await service.execute(input);

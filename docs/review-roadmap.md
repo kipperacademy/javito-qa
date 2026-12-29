@@ -49,9 +49,9 @@ sentinela review show "$RUN_UUID" --format markdown      # read a saved result o
 
 ### 1. Resolve committed changes
 
-Extend [LandingGit](../src/index/git.ts), which already accepts exact SHAs and `origin/main`, to safely resolve `HEAD` and supported local branch names. Default to the **local** `origin/main` and `HEAD` of `~/kipperacademy-landing`, regardless of where the executable runs. Never fetch, check out a branch or include uncommitted edits. Explain missing refs, ambiguous merge bases and missing indexes before inference.
+Extend [LandingGit](../src/index/git.ts), which already accepts exact SHAs and `origin/main`, to safely resolve `HEAD` and supported local branch names. Default to the **local** `origin/main` and `HEAD` of `~/kipperacademy-landing`, regardless of where the executable runs. Never fetch, check out a branch or include uncommitted edits. Explain missing refs, ambiguous merge bases and indexing failures before inference.
 
-`--base` names the target tip. Pin target and head once, then compare their unique merge base to the head. Print all three SHAs and a replay command with exact pins so a later branch update cannot silently change an approved replay. Both `context` and `browser` require the indexed merge base and head. Print the pinned `npm run index` command if either is missing. Never silently downgrade to diff, build the index or request embeddings. Preserve the Phase 6 `--context`, `--compare` and `--qa FILE` behavior for PR-labeled requests.
+`--base` names the target tip. Pin target and head once, then compare their unique merge base to the head. Print all three SHAs and a replay command with exact pins so a later branch update cannot silently change an approved replay. Both `context` and `browser` require the indexed merge base and head. Automatically build missing local revisions, reusing unchanged files even on a new branch. Do this during preflight as well as live review. Never silently downgrade to diff or request embeddings. Preserve the Phase 6 `--context`, `--compare` and `--qa FILE` behavior for PR-labeled requests.
 
 ### 2. Extract the service and extend accounting
 

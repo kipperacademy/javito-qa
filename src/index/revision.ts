@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import type { Client } from "pg";
 import { SetupError } from "../config.ts";
+import { transaction } from "../db.ts";
 import type { LandingGit } from "./git.ts";
 import { chunkLimit, parseFile } from "./parse.ts";
 import { sanitize, sanitizeSource } from "./privacy.ts";
@@ -93,6 +94,48 @@ async function manifest(db: Client, sha: string) {
     [revision(sha)],
   );
   return rows;
+}
+
+// Local reviews need only the parser-specific snapshots, never embedding vectors.
+export async function ensureIndexed(
+  db: Client,
+  git: LandingGit,
+  base: string,
+  head: string,
+  signal?: AbortSignal,
+) {
+  const pins = [...new Set([base, head])];
+  const { rows } = await db.query<{ revision: string }>(
+    'SELECT revision FROM "index".revisions WHERE revision=ANY($1)',
+    [pins.map(revision)],
+  );
+  for (const sha of pins) {
+    if (rows.some((row) => row.revision === revision(sha))) continue;
+    const check = () => {
+      if (signal?.aborted) throw new SetupError("Local indexing cancelled. No provider called.");
+    };
+    check();
+    console.error(`Indexing ${sha} locally…`);
+    const build = async () => {
+      await buildRevision(db, git, sha);
+      check();
+    };
+    // Never commit a caller's transaction. A failed build must also remove its
+    // revision marker if the caller catches the error and continues.
+    if (db.getTransactionStatus() === "T") {
+      await db.query("SAVEPOINT local_index");
+      try {
+        await build();
+      } catch (error) {
+        await db.query("ROLLBACK TO SAVEPOINT local_index");
+        throw error;
+      } finally {
+        await db.query("RELEASE SAVEPOINT local_index");
+      }
+    } else {
+      await transaction(db, build);
+    }
+  }
 }
 
 // Caller holds a transaction per revision. A competing writer sees the entire

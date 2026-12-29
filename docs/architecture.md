@@ -27,7 +27,7 @@ Phase 9   CLI: snapshot or PR lookup ────┘                            
 
 ### Standalone browser review (Phase 7)
 
-The CLI resolves local Git refs once. `diff` uses changed lines; `context` adds the flow plan and indexed citations. `browser` builds on `context` and has two evidence sources:
+The CLI resolves local Git refs once. `diff` uses changed lines; `context` adds the flow plan and indexed citations. Before local context or browser planning, check the merge base and head by parser version and SHA. Build only missing revisions locally, including during preflight, without embedding calls. A failed build rolls back that revision before any provider work. `browser` builds on `context` and has two evidence sources:
 
 - `--live --allow-sandbox`: the service calls the existing QA runner with a local revision scope, not a placeholder PR. Reserve the QA run before asking Gateway for a restricted journey based on the diff and optional `--diff-goal`. Exercise F01–F03 and any extra journey on desktop and mobile. Repeat on the equivalent merge base even when the head passes, then clean up the VMs and snapshot. The standalone PR QA command still replays only unexpected results.
 - `--live --qa FILE`: validate matching local evidence without provisioning. Keep PR-bound reports separate from local reports.

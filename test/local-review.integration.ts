@@ -4,9 +4,9 @@ import { readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import test from "node:test";
 import { Sandbox } from "@vercel/sandbox";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, SetupError } from "../src/config.ts";
 import { connect } from "../src/db.ts";
-import { buildRevision } from "../src/index/revision.ts";
+import { revision } from "../src/index/revision.ts";
 import { render } from "../src/review/render.ts";
 import { type ReviewRequest, ReviewService, repository, saved } from "../src/review/service.ts";
 import { landing } from "./landing.ts";
@@ -20,6 +20,76 @@ const bundle = () => ({
   files: [{ path: "src/source.ts", content: Buffer.from("mock-source") }],
   dependencies: [{ path: "package.json", content: Buffer.from("{}") }],
   lockDigest: "a".repeat(64),
+});
+
+test("local context indexes the merge base, not the target tip; diff and PR requests never auto-index", async (t) => {
+  const db = await connect(loadConfig(), "app");
+  t.after(async () => {
+    await db.query("ROLLBACK");
+    await db.end();
+  });
+  await db.query("BEGIN");
+  const { repo, git, commit } = landing(t);
+  const path = "src/feature.ts";
+  const base = commit({
+    [path]: "export const value=0;",
+    "src/shared.ts": `export const marker="${randomUUID()}";`,
+  });
+  const target = commit({ "src/main-only.ts": "export const onlyMain=true;" });
+  git("switch", "-qc", "feature", base);
+  const head = commit({ [path]: "export const value=1;" });
+  const service = new ReviewService(db, repo, bundle);
+  const input = {
+    requestId: randomUUID(),
+    repository,
+    target,
+    head,
+    signal: new AbortController().signal,
+    policy: { live: false },
+  } as const;
+  const local = { ...input, origin: "local" as const };
+  const indexed = async (sha: string) =>
+    (await db.query('SELECT 1 FROM "index".revisions WHERE revision=$1', [revision(sha)]))
+      .rowCount === 1;
+  const wire = t.mock.method(globalThis, "fetch", async () => {
+    throw Error("unexpected provider call");
+  });
+  await service.execute({ ...local, modes: ["diff"] });
+  await assert.rejects(
+    service.execute({ ...input, origin: "pr", pr: 7, modes: ["context"] }),
+    /not indexed/,
+  );
+  assert.equal(await indexed(base), false);
+  assert.equal(await indexed(head), false);
+  const result = await service.execute({ ...local, modes: ["context"] });
+  assert.ok("scopes" in result && result.scopes[0]?.coverage.citations?.length);
+  assert.equal(await indexed(base), true);
+  assert.equal(await indexed(head), true);
+  assert.equal(await indexed(target), false);
+  const next = commit({ [path]: "export const value=2;" });
+  const blobs = t.mock.method(repo, "blobs");
+  await service.execute({ ...local, head: next, modes: ["context"] });
+  assert.equal(await indexed(next), true);
+  const unchanged = git("rev-parse", `${next}:src/shared.ts`);
+  assert.ok(!blobs.mock.calls.some((c) => c.arguments[0].includes(unchanged)));
+  const broken = commit({ [path]: "export const value=3;" });
+  assert.ok(blobs.mock.callCount());
+  // Patch reads have a separate byte limit; fail only inside the index transaction.
+  blobs.mock.restore();
+  const read = repo.blobs.bind(repo);
+  const brokenRead = t.mock.method(repo, "blobs", (ids: string[], limit?: number) => {
+    if (limit === undefined) throw new SetupError("Cannot read fixture.");
+    return read(ids, limit);
+  });
+  await assert.rejects(
+    service.execute({ ...local, head: broken, policy: model, modes: ["context"] }),
+    /Cannot read fixture/,
+  );
+  brokenRead.mock.restore();
+  assert.equal(await indexed(broken), false);
+  await service.execute({ ...local, head: broken, modes: ["context"] });
+  assert.equal(wire.mock.callCount(), 0);
+  assert.equal(db.getTransactionStatus(), "T");
 });
 
 test("committed local review: no paid preflight, two independent reservations, reuse and recovery", async (t) => {
@@ -80,11 +150,13 @@ test("committed local review: no paid preflight, two independent reservations, r
             }),
     );
   });
-  await assert.rejects(service.execute(input), new RegExp(`npm run index -- ${target} ${head}`));
-  for (const sha of [target, head]) await buildRevision(db, repo, sha);
+  const reads = t.mock.method(repo, "blobs");
+  const indexReads = () => reads.mock.calls.filter((c) => c.arguments[1] === undefined).length;
   const pre = await service.execute({ ...input, policy: { live: false } });
   assert.ok("scopes" in pre && "qa" in pre && pre.qa && "qaKey" in pre.qa);
   assert.equal(pre.scopes[0]?.fingerprint, undefined);
+  assert.equal(indexReads(), 2);
+  assert.equal(db.getTransactionStatus(), "T");
   const key = pre.qa.qaKey;
   const oversized = new ReviewService(db, repo, (git, sha) => {
     if (sha === target) git.binaryBlobs(Array(5001).fill("a".repeat(40)));
@@ -92,6 +164,7 @@ test("committed local review: no paid preflight, two independent reservations, r
   });
   const limited = await oversized.execute({ ...input, policy: { live: false } });
   assert.ok("qa" in limited && limited.qa && !limited.qa.transfer.base);
+  assert.equal(indexReads(), 2);
   await other.query("SELECT pg_advisory_lock(hashtextextended($1,7137255))", [key]);
   await assert.rejects(service.execute(input), /busy/);
   await other.query("SELECT pg_advisory_unlock(hashtextextended($1,7137255))", [key]);
