@@ -5,6 +5,24 @@ import { success } from "./qa-provider.ts";
 
 const parse = (report: unknown) => evidence(JSON.stringify(report));
 
+test("only bounded startup diagnostics on home infrastructure failures", () => {
+  const report = {
+    ...success,
+    status: "inconclusive",
+    stoppedAt: "home",
+    invariant: "infrastructure",
+    steps: [],
+    captures: [],
+    original: null,
+    activations: [],
+    startup: "connect",
+    network: { checkout: 0, collector: 0, failedCollector: 0, blocked: 0 },
+  };
+  assert.deepEqual(parse(report), report);
+  assert.throws(() => parse({ ...report, startup: "untrusted log" }));
+  assert.throws(() => parse({ ...success, startup: "connect" }));
+});
+
 test("F01–F03 passes require the complete journey, original offer and both captures", () => {
   assert.deepEqual(viewports, { desktop: [1440, 900], mobile: [390, 844] });
   assert.deepEqual(parse(success), success);

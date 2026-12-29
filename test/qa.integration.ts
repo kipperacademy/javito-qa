@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Sandbox } from "@vercel/sandbox";
@@ -55,10 +57,12 @@ for (const mode of [
   "cleanup",
   "lost",
   "orphan",
+  "collision",
+  "install",
   "unavailable",
 ]) {
   test(`QA attempt isolation, replay, cleanup and ledger: ${mode}`, async (t) => {
-    const { events, create } = provider(mode === "unavailable" ? "fail" : mode);
+    const { events, create, directories } = provider(mode === "unavailable" ? "fail" : mode);
     const names: string[] = [];
     t.mock.method(Sandbox, "create", async (options: Parameters<typeof create>[0]) => {
       names.push(options.name ?? "");
@@ -112,14 +116,28 @@ for (const mode of [
         "SELECT stage,outcome,cpu_ms,memory_mb_ms,sandbox_ms,estimated_usd FROM telemetry.attempts WHERE xmin=pg_current_xact_id()::text::xid ORDER BY recorded_at,stage",
       );
       const replay = ["build", "fail", "unsafe"].includes(mode);
-      assert.equal(ledger.rowCount, mode === "access" || mode === "orphan" ? 1 : replay ? 3 : 2);
+      const bootstrapFailed = ["access", "orphan", "install", "collision"].includes(mode);
+      assert.equal(ledger.rowCount, bootstrapFailed ? 1 : replay ? 3 : 2);
       const snapshot = ledger.rows.find((r) => r.stage === "qa_snapshot");
-      assert.equal(
-        snapshot.outcome,
-        mode === "access" || mode === "orphan" ? "failed" : "succeeded",
-      );
+      assert.equal(snapshot.outcome, bootstrapFailed ? "failed" : "succeeded");
       assert.equal(names.length, ledger.rowCount);
-      if (mode === "access" || mode === "orphan") return;
+      if (mode === "install") {
+        const saved = JSON.parse(summary);
+        assert.equal(saved.stoppedAt, "playwright-install");
+        assert.equal(saved.exitCode, 1);
+        assert.match(saved.next, /npm project/);
+        assert.ok(events.every((e) => !e.includes("upload:")));
+        assert.ok(events.some((e) => e.includes("writeFileSync")));
+        assert.ok(events.some((e) => e.includes("npm install --prefix /tools ")));
+        assert.deepEqual(events.slice(-2), ["snapshot:stop", "snapshot:delete"]);
+      }
+      if (mode === "collision") {
+        assert.equal(JSON.parse(summary).stoppedAt, "dependency-transfer");
+        assert.match(report.next, /fresh writable landing directory/);
+        assert.ok(events.every((e) => !e.includes("upload:")));
+        assert.deepEqual(events.slice(-2), ["snapshot:stop", "snapshot:delete"]);
+      }
+      if (bootstrapFailed) return;
       if (mode === "lost") {
         assert.equal(events.at(-1), "snapshot:expire");
         assert.equal(ledger.rows.find((r) => r.stage === "qa_head").outcome, "failed");
@@ -131,7 +149,72 @@ for (const mode of [
       assert.equal(snapshot.estimated_usd, null);
       assert.equal(events.at(-1), "snapshot:expire");
       assert.equal(events.filter((e) => e.endsWith(":delete")).length, ledger.rowCount);
+      assert.ok(events.includes("snapshot:mkdir landing"));
       assert.ok(events.includes("snapshot:upload:landing/package.json"));
+      if (mode === "pass" || mode === "fail") {
+        const root = mode === "pass" ? "" : "/vercel/sandbox";
+        const dirs = (prefix: string) =>
+          directories.filter(({ command }) => command.startsWith(prefix)).map(({ cwd }) => cwd);
+        assert.deepEqual(dirs("npm install --prefix"), [`${root}/tools`]);
+        assert.deepEqual(dirs("node_modules/.bin/playwright install --only-shell chromium"), [
+          `${root}/tools`,
+        ]);
+        assert.ok(!events.some((e) => e.startsWith("snapshot:agent-browser install")));
+        if (mode === "pass") {
+          // Exercise the actual trusted bootstrap snippet against a synthetic cache.
+          const resolver = directories.find(
+            ({ command }) => command.startsWith("node -e ") && command.includes("globSync"),
+          );
+          assert.equal(resolver?.cwd, "/tools");
+          assert.ok(resolver);
+          const cwd = await mkdtemp(join(tmpdir(), "qa-shell-"));
+          t.after(() => rm(cwd, { recursive: true, force: true }));
+          const resolveShell = () =>
+            spawnSync(process.execPath, ["-e", resolver.command.slice("node -e ".length)], {
+              cwd,
+              env: {},
+            }).status;
+          const install = async (version: number) => {
+            const dir = join(
+              cwd,
+              "browsers",
+              `chromium_headless_shell-${version}`,
+              "chrome-headless-shell-linux64",
+            );
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, "chrome-headless-shell"), "fixture", { mode: 0o700 });
+            await writeFile(join(dir, "icudtl.dat"), "sibling");
+          };
+          assert.equal(resolveShell(), 1);
+          await install(1);
+          assert.equal(resolveShell(), 0);
+          assert.equal(
+            await readFile(join(cwd, "chrome/chrome-headless-shell"), "utf8"),
+            "fixture",
+          );
+          assert.equal(await readFile(join(cwd, "chrome/icudtl.dat"), "utf8"), "sibling");
+          await rm(join(cwd, "chrome"));
+          await install(2);
+          assert.equal(resolveShell(), 1);
+        }
+        for (const side of replay ? ["snapshot", "head", "base"] : ["snapshot", "head"]) {
+          assert.ok(
+            events.includes(
+              `${side}:${JSON.stringify({ AGENT_BROWSER_EXECUTABLE_PATH: `${root}/tools/chrome/chrome-headless-shell` })}`,
+            ),
+          );
+          assert.ok(
+            events.some(
+              (e) =>
+                e.startsWith(`${side}:`) &&
+                e.includes(`"PLAYWRIGHT_BROWSERS_PATH":"${root}/tools/browsers"`),
+            ),
+          );
+        }
+        assert.deepEqual(dirs("npm ci"), [`${root}/landing`]);
+        const devices = [`${root}/tools/desktop`, `${root}/tools/mobile`];
+        assert.deepEqual(dirs("node qa-driver.mjs"), replay ? [...devices, ...devices] : devices);
+      }
       assert.ok(events.some((e) => e.startsWith("snapshot:npm ci --ignore-scripts")));
       assert.ok(events.includes('head:create:"deny-all":0'));
       assert.ok(events.includes("head:stop"));

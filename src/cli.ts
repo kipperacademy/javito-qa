@@ -6,6 +6,21 @@ import { connect } from "./db.ts";
 import { migrate } from "./migrate.ts";
 
 async function main(command: string | undefined) {
+  if (command === "review") {
+    const { prepareReview, reviewHelp } = await import("./review/command.ts");
+    const args = process.argv.slice(3);
+    if (args.length === 1 && args[0] === "--help") return console.log(reviewHelp);
+    const review = prepareReview(args);
+    const db = await connect(loadConfig(), "app");
+    try {
+      console.log(JSON.stringify(await review(db), null, 2));
+    } finally {
+      await db.end();
+    }
+    return;
+  }
+  if (command === "evaluate")
+    return (await import("./evaluation/command.ts")).evaluate(process.argv.slice(3));
   if (
     !command ||
     ![
@@ -22,7 +37,7 @@ async function main(command: string | undefined) {
     ].includes(command)
   ) {
     throw new SetupError(
-      "Expected up, down, validate, migrate, check, costs, index, search, flows or qa. See README.md.",
+      "Expected up, down, validate, migrate, check, costs, index, search, flows, qa, evaluate or review. See README.md.",
     );
   }
   const operation =

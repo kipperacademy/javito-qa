@@ -65,7 +65,7 @@ test("concurrent pushes to one PR replay the same base in separate snapshots, re
     const snapshot = vm.snapshot.bind(vm);
     const snapshotId = `snapshot-${options.name}`;
     providers.set(snapshotId, sdk);
-    vm.snapshot = async () => ({ ...(await snapshot()), snapshotId });
+    vm.snapshot = async (opts) => ({ ...(await snapshot(opts)), snapshotId });
     return box;
   });
   const heads = ["a".repeat(40), "b".repeat(40)];
@@ -100,8 +100,8 @@ test("concurrent pushes to one PR replay the same base in separate snapshots, re
       sdk.events.filter((e) => e.includes(":upload:")),
       [
         "snapshot:upload:landing/package.json",
-        `head:upload:landing/src/${head}.ts,desktop/qa-driver.mjs,mobile/qa-driver.mjs`,
-        `base:upload:landing/src/${base}.ts,desktop/qa-driver.mjs,mobile/qa-driver.mjs`,
+        `head:upload:landing/src/${head}.ts,tools/desktop/qa-driver.mjs,tools/mobile/qa-driver.mjs`,
+        `base:upload:landing/src/${base}.ts,tools/desktop/qa-driver.mjs,tools/mobile/qa-driver.mjs`,
       ],
     );
     assert.equal(sdk.events.at(-1), "snapshot:expire");

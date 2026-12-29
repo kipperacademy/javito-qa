@@ -44,7 +44,13 @@ if (process.argv[1] === cli) {
     },
   });
   mock.module("../src/qa/inputs.ts", {
-    exports: { inputs: () => ({ files: [], lockDigest: "fixture" }) },
+    exports: {
+      inputs: () => ({
+        files: [],
+        dependencies: [{ path: "package.json" }],
+        lockDigest: "fixture",
+      }),
+    },
   });
   mock.module("../src/qa/sandbox.ts", {
     exports: { agentBrowser: "fixture", image: "fixture", playwright: "fixture" },
@@ -114,6 +120,7 @@ if (process.argv[1] === cli) {
     writeFileSync(env, config);
     const plan = run(["origin/main", head]);
     assert.equal(plan.status, "preflight only, not run");
+    assert.deepEqual(plan.registryInputs, ["package.json"]);
     assert.equal(plan.planCommand, `npm run flows -- ${target} ${head}`);
     assert.ok(plan.next.includes(`npm run qa -- ${target} ${head} --live PR_NUMBER`));
     assert.deepEqual([plan.target, plan.head, plan.base], [target, head, base]);

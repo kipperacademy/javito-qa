@@ -188,13 +188,15 @@ export class LandingGit {
     return blobs;
   }
 
-  blobs(ids: string[]): Map<string, string> {
+  blobs(ids: string[], limit = maxBlobBytes): Map<string, string> {
     const unique = [...new Set(ids)];
     const texts = new Map<string, string>();
     let total = 0;
     for (let start = 0; start < unique.length; start += batchSize) {
       const group = unique.slice(start, start + batchSize);
-      const batch = this.#sizes(group, "blob").filter(({ size }) => size <= maxBlobBytes);
+      const batch = this.#sizes(group, "blob").filter(
+        ({ size }) => size <= Math.min(limit, maxBlobBytes),
+      );
       if (!batch.length) continue;
       for (const { size } of batch) total += size;
       if (total > maxTotalBytes)

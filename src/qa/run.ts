@@ -7,7 +7,7 @@ import type { Client } from "pg";
 import { type Attempt, recordAttempt, startRun } from "../accounting.ts";
 import { SetupError } from "../config.ts";
 import type { inputs } from "./inputs.ts";
-import { bootstrap, exercise, image, type Progress } from "./sandbox.ts";
+import { bootstrap, CommandFailure, exercise, image, type Progress } from "./sandbox.ts";
 import { transport } from "./transport.ts";
 
 export type Credentials = { token: string; teamId: string; projectId: string };
@@ -57,6 +57,7 @@ async function attempt<T extends { status?: string; snapshot?: Snapshot }>(
   let box: Sandbox | undefined;
   let vm: Session | undefined;
   let result: T | undefined;
+  let exitCode: number | undefined;
   const name = `jv-${id.replaceAll("-", "")}`;
   // Persist the reconciliation key before the very first request, even on SIGKILL.
   await writeFile(join(dir, `${stage}.json`), JSON.stringify({ id, runId, name }), {
@@ -90,7 +91,8 @@ async function attempt<T extends { status?: string; snapshot?: Snapshot }>(
     )
       throw Error("Unexpected sandbox");
     result = await action(vm, signal, progress);
-  } catch {
+  } catch (error) {
+    if (error instanceof CommandFailure) exitCode = error.code;
     // Never reflect command output, environment, provider URLs or exceptions into a report.
   } finally {
     if (vm && !result?.snapshot) {
@@ -135,7 +137,38 @@ async function attempt<T extends { status?: string; snapshot?: Snapshot }>(
         id,
     );
   }
-  return { id, name, result, step, cleanup };
+  return { id, name, result, step, cleanup, exitCode };
+}
+
+function bootstrapHelp(step: string) {
+  switch (step) {
+    case "node-version":
+    case "system-packages":
+      return "Check the Node 26 image and DNF packages before retrying.";
+    case "agent-browser-install":
+      return "Check global npm prefix permissions, agent-browser version and registry access.";
+    case "playwright-project":
+      return "Check that the sandbox can create a fresh tools directory for the npm project.";
+    case "playwright-install":
+      return "Check the writable npm project, package versions and registry availability before retrying.";
+    case "browser-path":
+      return "Check the pinned Playwright headless shell installation and executable permissions.";
+    case "playwright-chromium":
+      return "Check browser download availability and sandbox disk space before retrying.";
+    case "browser-open":
+    case "browser-version":
+    case "browser-close":
+      return "Check Chrome launch and agent-browser compatibility in the clean image.";
+    case "registry-policy":
+    case "offline-policy":
+      return "Check Vercel network policy support. Do not relax isolation to retry.";
+    case "dependency-transfer":
+      return "Check that the sandbox can create a fresh writable landing directory and receive manifest files before retrying.";
+    case "dependency-install":
+      return "Check the reviewed workspace manifests, lockfile and registry access before retrying.";
+    default:
+      return "Check Vercel access, quota and snapshot support before retrying.";
+  }
 }
 
 export async function runLive(
@@ -168,6 +201,7 @@ export async function runLive(
       next: job.cancel.aborted
         ? "Cancelled. Check the recorded attempts and reconcile Vercel resources before retrying."
         : next,
+      ...(!shared && { stoppedAt: tools.step, exitCode: tools.exitCode }),
       ...common,
       ...details,
     };
@@ -180,10 +214,9 @@ export async function runLive(
   if (!shared)
     return save({
       status: "inconclusive",
-      stoppedAt: tools.step,
       cleanup: tools.cleanup,
       next: tools.cleanup
-        ? "Check Vercel access, quota, image and bootstrap dependencies before retrying."
+        ? bootstrapHelp(tools.step)
         : "Provisioning or cleanup unconfirmed. Check snapshotName and charges in Vercel before retrying.",
     });
   const review = async (runId: string, side: "head" | "base", sha: string, source: Bundle) => {
@@ -203,7 +236,7 @@ export async function runLive(
       attempt: run.id,
       name: run.name,
       cleanup: run.cleanup,
-      ...(run.result ?? { status: "inconclusive", stoppedAt: run.step }),
+      ...(run.result ?? { status: "inconclusive", stoppedAt: run.step, exitCode: run.exitCode }),
     };
   };
   let cleanup = tools.cleanup;

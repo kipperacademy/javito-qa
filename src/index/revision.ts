@@ -7,7 +7,7 @@ import { chunkLimit, parseFile } from "./parse.ts";
 import { sanitize, sanitizeSource } from "./privacy.ts";
 
 // Bump for changes to parsing, source selection, sanitization or resolution.
-const PARSER = "landing-v9";
+const PARSER = "landing-v16";
 export const revision = (sha: string) => `${PARSER}:${sha}`;
 const hash = (...parts: string[]) =>
   createHash("sha256")

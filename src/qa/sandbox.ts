@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path/posix";
 import {
   CHROMIUM_SYSTEM_DEPS,
   installAgentBrowserInVercelSandbox,
@@ -21,6 +22,13 @@ const fixture = {
   CI: "1",
   PORT: "4321",
 };
+const browserCache = (vm: Session) => ({
+  PLAYWRIGHT_BROWSERS_PATH: join(vm.cwd, "tools", "browsers"),
+});
+const browserEnv = (vm: Session) => ({
+  AGENT_BROWSER_EXECUTABLE_PATH: join(vm.cwd, "tools", "chrome", "chrome-headless-shell"),
+});
+
 // Foreground SDK commands buffer all output, including untrusted build logs.
 async function exec(
   vm: Session,
@@ -48,15 +56,18 @@ const limited = async (result: CommandFinished, signal: AbortSignal) => {
 };
 
 // Bind the helper to this single session (never auto-resume a stopped Sandbox).
-function browser(vm: Session, signal: AbortSignal): VercelSandboxSession {
+function browser(vm: Session, signal: AbortSignal, installing?: Progress): VercelSandboxSession {
   return {
     async runCommand(cmd, args) {
+      installing?.(cmd === "sh" ? "system-packages" : "agent-browser-install");
       const result = await exec(vm, {
         cmd,
         args: [...args],
         signal,
-        timeoutMs: cmd === "agent-browser" && args[0] !== "install" ? 30000 : 180000,
+        ...(installing ? {} : { env: browserEnv(vm) }),
+        timeoutMs: installing ? 180000 : 30000,
       });
+      if (installing) requireSuccess(result);
       return {
         exitCode: result.exitCode,
         stderr: async () => "",
@@ -73,8 +84,17 @@ function browser(vm: Session, signal: AbortSignal): VercelSandboxSession {
   };
 }
 export type Progress = (stage: string) => void;
+export class CommandFailure extends Error {
+  readonly code: number | undefined;
+
+  constructor(code: number) {
+    super("Sandbox command failed");
+    if (Number.isInteger(code) && code > 0 && code <= 255) this.code = code;
+  }
+}
+
 function requireSuccess(result: CommandFinished) {
-  if (result.exitCode !== 0) throw Error("Sandbox command failed");
+  if (result.exitCode !== 0) throw new CommandFailure(result.exitCode);
   return result;
 }
 
@@ -84,36 +104,79 @@ export async function bootstrap(
   signal: AbortSignal,
   progress: Progress,
 ) {
-  progress("toolchain");
+  progress("node-version");
   const tools = browser(vm, signal);
   const version = await limited(
     requireSuccess(await exec(vm, { cmd: "node", args: ["-v"], signal, timeoutMs: 10000 })),
     signal,
   );
   if (!/^v26\.\d+\.\d+$/.test(version.trim())) throw Error("Unexpected runtime");
-  await installAgentBrowserInVercelSandbox(tools, {
+  await installAgentBrowserInVercelSandbox(browser(vm, signal, progress), {
     installSpec: `agent-browser@${agentBrowser}`,
+    installBrowser: false,
     systemDependencies: [...CHROMIUM_SYSTEM_DEPS, "dejavu-sans-fonts"],
   });
   const setup = async (cmd: string, args: string[], cwd = vm.cwd) =>
     requireSuccess(await exec(vm, { cmd, args, cwd, signal, timeoutMs: 240000 }));
-  await setup("npm", [
-    "install",
-    "--no-audit",
-    "--no-fund",
-    "--ignore-scripts",
-    `playwright@${playwright}`,
+  // This image can start at /. npm needs a named project, not the filesystem root.
+  const project = join(vm.cwd, "tools");
+  progress("playwright-project");
+  await setup("node", [
+    "-e",
+    `const fs=require("node:fs");fs.mkdirSync("tools");fs.writeFileSync("tools/package.json",'{"name":"javito-qa","private":true}',{flag:"wx"})`,
   ]);
-  await setup("node_modules/.bin/playwright", ["install", "chromium"]);
+  progress("playwright-install");
+  await setup(
+    "npm",
+    [
+      "install",
+      "--prefix",
+      project,
+      "--no-audit",
+      "--no-fund",
+      "--ignore-scripts",
+      `playwright@${playwright}`,
+    ],
+    project,
+  );
+  progress("playwright-chromium");
+  // Full Chrome starts extra pages and workers on this image. Share the pinned
+  // headless shell with Playwright rather than weakening the clean-context check.
+  requireSuccess(
+    await exec(vm, {
+      cmd: "node_modules/.bin/playwright",
+      args: ["install", "--only-shell", "chromium"],
+      cwd: project,
+      env: browserCache(vm),
+      signal,
+      timeoutMs: 240000,
+    }),
+  );
+  progress("browser-path");
+  await setup(
+    "node",
+    [
+      "-e",
+      `const fs=require("node:fs");
+    const shells=fs.globSync("browsers/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell");
+    if(shells.length!==1) process.exit(1);
+    fs.accessSync(shells[0],fs.constants.X_OK);
+    fs.symlinkSync(require("node:path").dirname(shells[0]),"chrome","dir")`,
+    ],
+    project,
+  );
+  progress("browser-open");
   await runAgentBrowserCommand(tools, ["open", "about:blank"]);
+  progress("browser-version");
   const ua = await runAgentBrowserCommand<{ data?: { result?: string } }>(tools, [
     "eval",
     "navigator.userAgent",
   ]);
   const chrome = ua.json?.data?.result?.match(/Chrome\/(\d+\.\d+\.\d+\.\d+)/)?.[1];
   if (!chrome) throw Error("Chrome unavailable");
+  progress("browser-close");
   await runAgentBrowserCommand(tools, ["close"]);
-  progress("dependencies");
+  progress("registry-policy");
   await vm.update({ networkPolicy: { allow: ["registry.npmjs.org"] } }, { signal });
   const policy = vm.networkPolicy;
   if (!policy || typeof policy === "string" || policy.subnets?.allow?.length)
@@ -121,20 +184,24 @@ export async function bootstrap(
   const domains = Array.isArray(policy.allow) ? policy.allow : Object.keys(policy.allow ?? {});
   if (domains.length !== 1 || domains[0] !== "registry.npmjs.org")
     throw Error("Registry isolation unavailable");
+  progress("dependency-transfer");
+  // Never reuse image files such as landing/.npmrc. Archives create their own parents.
   await setup("mkdir", ["landing"]);
   await vm.writeFiles(
     bundle.dependencies.map((f) => ({ ...f, path: `landing/${f.path}` })),
     { signal },
   );
+  progress("dependency-install");
   await setup(
     "npm",
     ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=1"],
-    `${vm.cwd}/landing`,
+    join(vm.cwd, "landing"),
   );
+  progress("offline-policy");
   await vm.update({ networkPolicy: "deny-all" }, { signal });
   if (vm.networkPolicy !== "deny-all") throw Error("Policy unavailable");
   progress("snapshot");
-  const snapshot = await vm.snapshot({ signal, expiration: 2 * 60 * 60 * 1000 });
+  const snapshot = await vm.snapshot({ signal, expiration: 24 * 60 * 60 * 1000 });
   if (snapshot.status !== "created") throw Error("Snapshot unavailable");
   return {
     snapshot,
@@ -172,7 +239,8 @@ async function viewport(vm: Session, signal: AbortSignal, dir: string, device: D
       await exec(vm, {
         cmd: "node",
         args: ["qa-driver.mjs", endpoint, device],
-        cwd: `${vm.cwd}/${device}`,
+        cwd: join(vm.cwd, "tools", device),
+        env: browserEnv(vm),
         signal,
         timeoutMs: 120000,
       }),
@@ -180,7 +248,7 @@ async function viewport(vm: Session, signal: AbortSignal, dir: string, device: D
     const report = evidence(await limited(cmd, signal));
     const images: string[] = [];
     for (const page of report.captures) {
-      const file = await vm.readFile({ path: `${device}/${page}.png` }, { signal });
+      const file = await vm.readFile({ path: `tools/${device}/${page}.png` }, { signal });
       images.push(await screenshot(file, device, dir, `${device}-${page}.png`));
     }
     return { device, viewport: viewports[device], ...report, images };
@@ -203,15 +271,15 @@ export async function exercise(
     [
       ...bundle.files.map((f) => ({ ...f, path: `landing/${f.path}` })),
       ...Object.keys(viewports).map((device) => ({
-        path: `${device}/qa-driver.mjs`,
+        path: `tools/${device}/qa-driver.mjs`,
         content: driver,
       })),
     ],
     { signal },
   );
-  const cwd = `${vm.cwd}/landing`;
+  const cwd = join(vm.cwd, "landing");
   const run = (cmd: string, args: string[], timeoutMs = 150000) =>
-    exec(vm, { cmd, args, cwd, env: fixture, signal, timeoutMs });
+    exec(vm, { cmd, args, cwd, env: { ...fixture, ...browserCache(vm) }, signal, timeoutMs });
   const checks: Record<string, "pass" | "nonzero"> = {};
   async function check(name: string, cmd: string, args: string[]) {
     progress(name);

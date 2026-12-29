@@ -24,6 +24,7 @@ const traffic = {
 const network = { blocked: 0, collector: 0, failedCollector: 0, checkout: 0 };
 let consoleErrors = 0;
 let stoppedAt = "home";
+let startup = "arguments";
 let status = "inconclusive";
 let browser;
 
@@ -153,8 +154,11 @@ async function intercept(context) {
 async function run() {
   if (!/^ws:\/\/127\.0\.0\.1:\d{1,5}\/devtools\/browser\/[\da-f-]{36}$/.test(endpoint)) return;
   if (!/^\d{1,5}$/.test(port) || !["desktop", "mobile"].includes(viewport)) return;
+  startup = "playwright";
   const { chromium } = await import("playwright");
+  startup = "connect";
   browser = await chromium.connectOverCDP(endpoint, { timeout: 8000 });
+  startup = "context";
   const [context] = browser.contexts();
   const [page] = context.pages();
   if (
@@ -168,10 +172,12 @@ async function run() {
     if (message.type() === "error") consoleErrors++;
   });
   context.on("weberror", () => consoleErrors++);
+  startup = "intercept";
   await intercept(context);
   await context.addInitScript(installStub, { origin, collector, consent });
   const mobile = viewport === "mobile";
   const size = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+  startup = "emulation";
   const cdp = await context.newCDPSession(page);
   await cdp.send("Network.setBypassServiceWorker", { bypass: true });
   await cdp.send("Emulation.setDeviceMetricsOverride", { ...size, mobile, deviceScaleFactor: 1 });
@@ -306,12 +312,15 @@ async function run() {
     seen.add(id.toLowerCase());
   }
 
+  startup = "navigate";
   if (!(await page.goto(home, { timeout: 15000 }).catch(() => null))?.ok()) return;
+  startup = "inspect";
   check(page.url() === home && (await choice()) === null, "consent");
   check(await banner.isVisible(), "consent");
   check((await page.locator(hero).getAttribute("href")) === "#preco", "hero");
   check((await page.locator(hero).innerText()).trim() === "Começar Agora", "hero");
   await originalLinks();
+  startup = "screenshot";
   await screenshot("home");
   passed("pricing");
 
@@ -415,6 +424,7 @@ try {
       steps,
       stoppedAt,
       invariant,
+      ...(stoppedAt === "home" && invariant === "infrastructure" ? { startup } : {}),
       captures,
       original,
       activations,

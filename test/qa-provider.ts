@@ -47,6 +47,7 @@ export const success = {
 
 export function provider(mode = "pass") {
   const events: string[] = [];
+  const directories: { command: string; cwd?: string | undefined }[] = [];
   let count = 0;
   const create = async (options: NonNullable<Parameters<typeof Sandbox.create>[0]>) => {
     const side = ["snapshot", "head", "base"][count++];
@@ -56,7 +57,7 @@ export function provider(mode = "pass") {
     emit(`create:${JSON.stringify(options.networkPolicy)}:${options.ports?.length}`);
     if (mode === "access") throw Error("secret-marker");
     const vm = {
-      cwd: "/vercel/sandbox",
+      cwd: mode === "fail" ? "/vercel/sandbox" : "/",
       routes: [],
       sourceSnapshotId: id,
       networkPolicy: mode === "unsafe" && id ? "allow-all" : options.networkPolicy,
@@ -68,7 +69,8 @@ export function provider(mode = "pass") {
         emit(`update:${JSON.stringify(networkPolicy)}`);
         this.networkPolicy = networkPolicy;
       },
-      async snapshot() {
+      async snapshot({ expiration }: { expiration: number }) {
+        if (expiration !== 86_400_000) throw Error("Expected minimum snapshot expiration");
         emit("snapshot");
         if (mode === "orphan") throw Error("lost snapshot response");
         return { status: "created", snapshotId: "trusted", delete: async () => emit("expire") };
@@ -78,7 +80,7 @@ export function provider(mode = "pass") {
         if (mode === "cleanup") throw Error("secret-marker");
       },
       async readFile({ path }: { path: string }) {
-        return Readable.from([path.startsWith("mobile/") ? png(390, 844) : png(1440, 900)]);
+        return Readable.from([path.startsWith("tools/mobile/") ? png(390, 844) : png(1440, 900)]);
       },
       async writeFiles(files: { path: string }[]) {
         emit(`upload:${files.map((f) => f.path).join(",")}`);
@@ -87,14 +89,20 @@ export function provider(mode = "pass") {
         cmd,
         args,
         env,
+        cwd,
       }: {
+        cwd?: string;
         cmd: string;
         args: string[];
         env?: Record<string, string>;
       }) {
         const command = [cmd, ...args].join(" ");
+        directories.push({ command, cwd });
         emit(command);
         if (env) emit(JSON.stringify(env));
+        const failedInstall =
+          (mode === "install" && command.startsWith("npm install --prefix ")) ||
+          (mode === "collision" && command === "mkdir landing");
         const broken = side === "head" && mode === "fail";
         const body =
           args[0] === "-v"
@@ -124,9 +132,9 @@ export function provider(mode = "pass") {
                 });
         return {
           wait: async () => ({
-            exitCode: mode === "build" && command === "npm run build" ? 1 : 0,
+            exitCode: failedInstall || (mode === "build" && command === "npm run build") ? 1 : 0,
             async *logs() {
-              yield { stream: "stdout", data: body };
+              yield { stream: "stdout", data: failedInstall ? "secret-marker" : body };
             },
           }),
         };
@@ -141,5 +149,5 @@ export function provider(mode = "pass") {
       },
     };
   };
-  return { create, events };
+  return { create, events, directories };
 }

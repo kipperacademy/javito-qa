@@ -46,6 +46,19 @@ const schema = z.strictObject({
   status: z.enum(["pass", "fail", "inconclusive"]),
   steps: z.array(step).max(order.length),
   stoppedAt: step.nullable(),
+  startup: z
+    .enum([
+      "arguments",
+      "playwright",
+      "connect",
+      "context",
+      "intercept",
+      "emulation",
+      "navigate",
+      "inspect",
+      "screenshot",
+    ])
+    .optional(),
   invariant: z.union([failure, z.enum(["infrastructure", "interception"])]).nullable(),
   captures: z.array(z.enum(images)).max(images.length),
   original: z
@@ -96,6 +109,7 @@ export function evidence(json: string) {
     (status === "pass") !== (invariant === null) ||
     (status === "fail") !== failure.safeParse(invariant).success ||
     report.stoppedAt !== next ||
+    (report.startup !== undefined && (next !== "home" || invariant !== "infrastructure")) ||
     (report.status === "pass") !== (next === null) ||
     failedCollector > collector ||
     (report.status === "pass" &&

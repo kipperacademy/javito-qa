@@ -1,0 +1,61 @@
+{
+  "suite": "martian",
+  "mode": "smoke",
+  "origin": "fixture",
+  "dataset": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "engine": "fixture-judge-v1",
+  "environment": "offline-v1",
+  "reviewer": {
+    "version": "synthetic-v1",
+    "model": "none",
+    "prompt": "none",
+    "retrieval": "none",
+    "tools": "none",
+    "change": "pricing-v1"
+  },
+  "cases": [
+    {
+      "id": "pricing",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "review": [
+        "Discount is applied twice. Also round totals.",
+        "Repeat discount issue.",
+        "Rename price."
+      ],
+      "gold": [
+        {
+          "id": "discount",
+          "category": "bug",
+          "critical": true
+        },
+        {
+          "id": "vat",
+          "category": "data",
+          "critical": false
+        },
+        {
+          "id": "name",
+          "category": "style",
+          "critical": false
+        }
+      ],
+      "issues": [
+        {
+          "id": "a",
+          "text": "Double discount",
+          "matches": ["discount"]
+        },
+        {
+          "id": "b",
+          "text": "Round totals",
+          "matches": []
+        },
+        {
+          "id": "c",
+          "text": "Name",
+          "matches": ["name"]
+        }
+      ]
+    }
+  ]
+}

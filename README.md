@@ -1,6 +1,6 @@
 # Javito Sentinela
 
-A PR reviewer for `~/kipperacademy-landing`. **Phase 4:** local indexing, retrieval, planning and opt-in [sandbox QA](#checkout-and-consent-qa). No PR reviews yet. Neither embedding requests nor sandbox runs happen by default.
+A PR reviewer for `~/kipperacademy-landing`. **Phase 6:** [manual shadow reviews](#private-shadow-review), local indexing, retrieval, planning, opt-in [sandbox QA](#checkout-and-consent-qa) and [offline review scoring](docs/evaluation.md#phase-5-score-supplied-reviews). No automatic uploads, webhooks, comments or merge gates.
 
 - [Architecture and rollout](docs/architecture.md) — indexing, review, sandbox isolation and cost measurement.
 - [Landing flow registry](docs/landing-flows.md) — 25 journeys and checks, their source files, and the tests that cover them.
@@ -73,7 +73,7 @@ npm run index -- "$SHA" "$SHA"
 npm run --silent qa -- "$SHA" "$SHA"
 ```
 
-Use the PR target (or `origin/main`) and head instead of the repeated SHA for a real change. Both revisions must be available and indexed as for `flows`. This is a read-only **preflight**, not a build or a passing result. It checks head inputs and prints the pinned pair, tool versions, F01–F03 and gaps. Review the full plan using `planCommand`. A changed package manifest or lockfile requires a maintainer to review both files, registry sources, lifecycle requirements and update the exact SHA-256 pins in [inputs.ts](src/qa/inputs.ts). Never bypass that check. No changes to the landing checkout or database schema are needed.
+Use the PR target (or `origin/main`) and head instead of the repeated SHA for a real change. Both revisions must be available and indexed as for `flows`. This is a read-only **preflight**, not a build or a passing result. It checks head inputs and prints the pinned pair, tool versions, F01–F03 and gaps. `registryInputs` lists the only files sent during registry access; `files` counts the other head inputs transferred offline. Review the full plan using `planCommand`. A changed root or workspace manifest or lockfile requires a maintainer to review the complete set, registry sources, lifecycle requirements and update the exact SHA-256 pins in [inputs.ts](src/qa/inputs.ts). Never bypass that check. No changes to the landing checkout or database schema are needed.
 
 ### Test the driver locally
 
@@ -102,9 +102,36 @@ npm run costs -- "$PR_NUMBER"
 npm run costs  # also shows shared snapshot attempts
 ```
 
-- **Transfer:** the build needs original tracked source, scripts, focused tests, assets and public content, not the redacted search index. The path and signature checks cannot detect all secrets. Never use live mode on confidential or unapproved inputs. A clean trusted tools VM prepares the two pinned dependency files before any other landing inputs. The head and any base replay run in separate non-persistent, deny-all VMs with no public ports. See [isolation and checks](docs/architecture.md#vercel-sandbox-qa).
-- **Evidence:** stderr shows progress. JSON stdout and a private `report.json` under the printed temporary directory identify attempts, checks, steps, viewport, request and console counts, screenshot files and cleanup. Browser results include the stopped step, an allowlisted failure reason, and redacted offer and attribution checks, never captured IDs or full checkout URLs. A non-passing head normally triggers one equivalent merge-base replay. Compare by step and device; never infer a new bug from a nonzero command alone. `notRun` means selected journeys beyond Phase 4, not passed. Cross-host checkout, real analytics, payment and Safari are **not tested**. Treat pixels and all VM observations as untrusted. Inspect images manually, never publish automatically, and delete temporary files when finished.
+- **Transfer:** the build needs original tracked source, scripts, focused tests, assets and public content, not the redacted search index. The path and signature checks cannot detect all secrets. Never use live mode on confidential or unapproved inputs. A clean tools VM receives only the reviewed manifest set and lockfile during registry-only installation. PR #70 also needs the domutils workspace manifest. Its implementation, reviewed dictionary sources (only the required table rows and headings from the design document), setup images, company form components and any acquisition test helpers (including two SQL templates) transfer only after network denial. No queries run against PostHog. The head and any base replay run in separate non-persistent, deny-all VMs with no public ports. See [isolation and checks](docs/architecture.md#vercel-sandbox-qa).
+- **Evidence:** stderr shows progress. JSON stdout and a private `report.json` under the printed temporary directory identify attempts, checks, steps, viewport, request and console counts, screenshot files and cleanup. Browser results include the stopped step, an allowlisted failure reason, and redacted offer and attribution checks, never captured IDs or full checkout URLs. For an infrastructure stop on `home`, check `startup` for the last browser operation (such as `connect` or `navigate`) before investigating the page. A non-passing head normally triggers one equivalent merge-base replay. Compare by step and device; never infer a new bug from a nonzero command alone. `notRun` means selected journeys beyond Phase 4, not passed. Cross-host checkout, real analytics, payment and Safari are **not tested**. Treat pixels and all VM observations as untrusted. Inspect images manually, never publish automatically, and delete temporary files when finished.
+- **Bootstrap failures:** check `stoppedAt`, optional `exitCode` and `next`. For example, `playwright-project` creates the local project, `playwright-install` installs the npm package and `playwright-chromium` identifies the browser download. No command logs or provider errors are copied to the report. After checking cleanup, correct the indicated prerequisite and rerun preflight before authorizing another paid run.
 - **Recovery:** exit 0 means successful preflight or the stated checks passed, 1 means invalid setup or command error, 2 means failed or incomplete QA, 130 means cancellation. Let Ctrl-C finish cleanup. A lost connection or forced exit can leave a VM until timeout. Use the private `qa_snapshot.json`, `qa_head.json` or `qa_base.json` written before each attempt to find its `jv-…` name in Vercel and reconcile any missing ledger entries before repeating a paid run. Missing confirmation is not proof of cleanup. Costs remain unknown without receipts. No automatic resubmission of provisioning or commands, deployment, or release approval.
+
+## Private shadow review
+
+Run `npm run db:migrate` first. The operator supplies the PR number, target and head (full lowercase Git SHAs available in the local landing repository). No branch checkout, remote fetch, PR title or GitHub credentials. Include drafts and every new head; nothing runs on push. Start with local preflight:
+
+```sh
+npm run review -- --help                         # no database or credentials needed
+npm run review -- "$PR" "$TARGET" "$HEAD"          # minimal, no index required
+npm run index -- "$TARGET" "$HEAD"                # required for enriched arms
+npm run review -- "$PR" "$TARGET" "$HEAD" --compare
+# Optional: reuse private JSON from qa --live for this exact PR, target, merge base and head.
+npm run review -- "$PR" "$TARGET" "$HEAD" --compare --qa "$QA_REPORT"
+```
+
+After upgrading, rerun local indexing for both pins: the `landing-v16` index masks deployment settings, formatted credentials in docs and source and provider markers before splitting chunks. Old snapshots remain private on disk but are not searched.
+
+Preflight prints scope, input sizes and fingerprints, not source or findings. Inspect the original pins, included paths, citations and omissions locally. Only after approval to share these inputs with Vercel AI Gateway and the upstream model provider and pay for requests, set `AI_GATEWAY_API_KEY` in **this project's ignored .env**. Never use confidential or unapproved inputs: redaction is heuristic. Repeat the chosen command with `--live`. This flag on **review** never starts a Sandbox. Keep private output out of Git and CI logs.
+
+```sh
+# Paid example after approval; up to six requests on first run.
+npm run --silent review -- "$PR" "$TARGET" "$HEAD" --compare --qa "$QA_REPORT" --live
+npm run review -- show "$RUN_UUID"               # private report from the local DB
+npm run costs -- "$PR"                           # includes earlier pushes and QA
+```
+
+The default reviews the diff. `--context` adds local search and flows. `--qa FILE` adds both retrieval and a compact browser summary. `--compare` runs diff then context, plus the browser arm if supplied. It compares measurements, **not** accuracy. A clean result doesn't prove there are no bugs. See [protocol, limits, recovery and evaluation](docs/review.md).
 
 ### Optional embeddings via Vercel AI Gateway
 
@@ -138,7 +165,7 @@ Only the landing repository is in scope. Test its outgoing requests and links ag
 1. **Implemented:** Set up the TypeScript workspace, local PostgreSQL with pgvector, configuration and run accounting.
 2. **Implemented:** Index pinned landing revisions, retrieve context incrementally and isolate concurrent heads.
 3. **Implemented:** Link source, tests and contracts to the flow registry. Check that changes select the right flows.
-4. **Runner implemented; live proof required:** Prove a clean Vercel Sandbox build and reproduce the checkout and consent flows on desktop and mobile with agent-browser.
-5. Validate both external scoring pipelines using supplied reviews, without invoking a production reviewer.
-6. Measure a minimal reviewer, then compare it with retrieval and browser QA enabled. Roll out to every PR in shadow mode.
+4. **Implemented and verified on PR #70:** Prove a clean Vercel Sandbox build and reproduce the checkout and consent flows on desktop and mobile with agent-browser.
+5. **Implemented:** Validate both external scoring pipelines using supplied reviews, without invoking a production reviewer. Try `npm run evaluate -- score test/fixtures/martian.json`.
+6. **Implemented for manual use:** Measure a minimal reviewer against retrieval and recorded browser QA in shadow mode. Live model calibration and per-PR operation require explicit approval.
 7. Review evidence, costs and false positives before enabling GitHub comments. Keep existing CI responsible for release gates.

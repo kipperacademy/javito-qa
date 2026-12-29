@@ -157,6 +157,7 @@ export async function planFlows(
   target: string,
   base: string,
   head: string,
+  changes?: ReturnType<LandingGit["changes"]>,
 ) {
   const revisions = [revision(base), revision(head)];
   const found = await db.query<{ revision: string }>(
@@ -176,7 +177,7 @@ export async function planFlows(
     throw new SetupError(
       "Incomplete flow registry. Check local migrations and restore the approved registry.",
     );
-  const diff = git.changes(base, head);
+  const diff = changes ?? git.changes(base, head);
   const withEdges = diff.paths.size > 0;
   const { rows } = await db.query<File>(
     `

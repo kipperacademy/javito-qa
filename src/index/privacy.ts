@@ -32,9 +32,44 @@ export function eligible(path: string): boolean {
 
 const redacted = "[REDACTED]";
 const field =
-  /(?:api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|secret(?:[ _-]?key)?|token|password|passwd|pwd|senha|authorization|cookie|session(?:[_-]?id)?|private[_-]?key|credentials?|e-?mail|phone|telefone|cpf|cnpj)/i;
+  /(?:vercel_(?:\w{1,64}_)?(?:id|key|token)|ai_gateway_(?:api_)?key|api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|secret(?:[ _-]?key)?|token|password|passwd|pwd|senha|authorization|cookie|session(?:[_-]?id)?|private[_-]?key|credentials?|e-?mail|phone|telefone|cpf|cnpj)/i;
 const fieldName = new RegExp(`${field.source}$`, "i");
 const possibleInitializer = new RegExp(String.raw`${field.source}(?![\w$])`, "i");
+// Markup can appear in code comments, templates and model prose, not
+// only in Markdown. Check before any splitting or identifier fast path.
+const setting = new RegExp(
+  String.raw`${field.source}([^a-z0-9:=|&?]*)([:=|&?])(\s*[*_~<\x60]?)`,
+  "gi",
+);
+// Don't parse link targets: they can contain nested parentheses and titles.
+// A sensitive link label is ambiguous even if the target itself is opaque.
+const linkedLabel = new RegExp(String.raw`${field.source}[\s*~_\x60]*\]\s*[(\[]`, "i");
+function ambiguousSetting(text: string, prose = false): boolean {
+  if (linkedLabel.test(text)) return true;
+  // Mark tags and inline-code label delimiters without modifying actual
+  // source. Check the original too: attributes may contain settings.
+  const formatted = text.replace(/<\/?[a-z][^<>]*>/gi, "*").replace(/`([\w .-]+[:=])\s*`/g, "*$1*");
+  return hasSetting(text, prose) || (formatted !== text && hasSetting(formatted, prose));
+}
+
+function hasSetting(text: string, prose: boolean): boolean {
+  for (const match of text.matchAll(setting)) {
+    if (prose || /[*_~`\\]/.test(match[1] ?? "")) return true;
+    const marker = match[3]?.trim();
+    if (!marker) continue;
+    // Leave ordinary template initializers to the syntax pass, but not
+    // the closing backtick of an inline-code label such as `password:`.
+    if (marker !== "`" || text[match.index - 1] === "`") return true;
+  }
+  return false;
+}
+
+export function sensitiveProse(text: string): boolean {
+  return (
+    /vercel_\w{65}/i.test(text) || ambiguousSetting(text, true) || sanitizeValues(text) !== text
+  );
+}
+
 const assignment = new RegExp(
   String.raw`(\b[\w-]{0,64}${field.source}["']?\s*[:=](?![=>])\s*)([\w$.<>[\]|& \t]{1,256}=(?![=>])\s*)?("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\x60[^\x60]*\x60|[^\s"'\x60,;{}[\]()]+)`,
   "gi",
@@ -119,7 +154,13 @@ function maskAstro(source: string) {
 // Mask initializers before splitting scripts. Let TypeScript find the end of
 // complex annotations (nested generics, intersections, comments, line breaks).
 export function sanitizeSource(path: string, source: string): string {
-  if (!possibleInitializer.test(source) && !source.includes("\\u")) return sanitize(source);
+  // Bound repeated-prefix lookups without allowing oversized field names
+  // to bypass initializer redaction.
+  if (/vercel_\w{65}/i.test(source)) return "";
+  // Markdown can embed block scalars, continued strings or fallback expressions.
+  // There is no safe end to an ambiguous setting. Check before splitting chunks.
+  if (ambiguousSetting(source, path.endsWith(".md"))) return /[\r\n]/.test(source) ? "" : redacted;
+  if (!possibleInitializer.test(source) && !source.includes("\\u")) return sanitizeValues(source);
   if (path.endsWith(".astro")) {
     try {
       return sanitize(maskAstro(source));
@@ -128,13 +169,7 @@ export function sanitizeSource(path: string, source: string): string {
       return "";
     }
   }
-  if (path.endsWith(".md")) {
-    // A prose setting or example may have no parseable expression boundary.
-    // Drop the rest of its line, including any fallback value or type annotation.
-    const setting = new RegExp(String.raw`(${field.source}["']?[ \t]*[:=](?![=>]))[^\r\n]*`, "gi");
-    return sanitize(source).replace(setting, `$1 ${redacted}`);
-  }
-  if (!/\.[cm]?[jt]sx?$/.test(path)) return sanitize(source);
+  if (!/\.[cm]?[jt]sx?$/.test(path)) return sanitizeValues(source);
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
   let cursor = 0;
   const parts: string[] = [];
@@ -203,10 +238,14 @@ export function sanitizeSource(path: string, source: string): string {
   }
   visit(file);
   parts.push(source.slice(cursor));
-  return sanitize(parts.join(""));
+  return parts.length === 1 ? sanitizeValues(source) : sanitize(parts.join(""));
 }
 
 export function sanitize(text: string): string {
+  return ambiguousSetting(text) ? mask(text) : sanitizeValues(text);
+}
+
+function sanitizeValues(text: string): string {
   return text
     .toWellFormed()
     .replaceAll("\0", "�")
@@ -228,6 +267,7 @@ export function sanitize(text: string): string {
       if (/^["'`]/.test(value)) return key + value[0] + mask(value) + value[0];
       return key + (/^\d+$/.test(value) ? "0" : redacted);
     })
+    .replace(/(?:vcp_|vck_|vercel_|npm_|whsec_)[\w-]+/gi, redacted)
     .replace(providerKey, redacted)
     .replace(/[\w.+%-]{1,64}@[\w.-]+\.[a-z]{2,}/gi, redacted)
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, redacted)

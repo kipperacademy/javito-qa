@@ -100,6 +100,7 @@ export function prepareQA(args: string[]) {
       return {
         status: "preflight only, not run",
         files: bundle.files.length,
+        registryInputs: bundle.dependencies.map(({ path }) => path),
         lock: bundle.lockDigest,
         image,
         agentBrowser,
