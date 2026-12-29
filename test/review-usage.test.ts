@@ -24,6 +24,19 @@ const vm = {
 };
 const reports = [{ status: "reviewed", attempts: [call] }];
 
+test("Astra tiers apply per call and count cached input toward the 272k threshold", () => {
+  const astra = {
+    ...call,
+    model: "openai/gpt-6.3-astra",
+    uncachedInput: "270000",
+    cachedInput: "2000",
+    output: "100",
+  };
+  const long = { ...astra, id: "long", cachedInput: "2001" };
+  const usage = reviewUsage([{ status: "reviewed", attempts: [astra, long] }]);
+  assert.equal(usage?.gatewayUsd, 2.1648 + 4.3276008);
+});
+
 test("historical browser cost combines the plan and inference with measured VMs and a CPU range", () => {
   const ledger = [
     plan,

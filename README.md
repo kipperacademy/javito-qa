@@ -214,7 +214,8 @@ Check the preflight scenario before authorizing a browser run. The [pinned check
 
 A receipt supersedes all estimates. The CLI stores the [Gateway's reported amount](https://vercel.com/docs/ai-gateway/observability-and-spend/response-metadata) as an estimate pending reconciliation. Otherwise it projects costs at read time, including for older runs. These projections do not change `npm run costs`. Reference rates (2026-12-29):
 
-- [GPT-5.2](https://developers.openai.com/api/docs/models/gpt-5.2): USD 1.75 uncached input, 0.175 cached input, 14 output per million tokens.
+- [GPT-6.3 Astra](https://vercel.com/ai-gateway/models/openai/gpt-6.3-astra) (current reviewer and QA planner, requires paid Gateway credits): USD 8 uncached input, 0.40 cached input, 40 output per million tokens. Above 272,000 input tokens including cache reads in one call, the [Gateway catalog](https://ai-gateway.vercel.sh/v1/models) rates are 16, 0.80 and 60 respectively for that entire call.
+- [GPT-5.2](https://developers.openai.com/api/docs/models/gpt-5.2) (historical reviews): USD 1.75 uncached input, 0.175 cached input, 14 output per million tokens.
 - [Vercel Sandbox](https://vercel.com/docs/sandbox/pricing), Pro iad1: USD 0.128 per active vCPU-hour, 0.0212 per GB-hour (memory rounded up to whole minutes), 0.60 per million creations. For a successful VM without runtime meters, use elapsed time and 8 GB; missing CPU yields a range from idle to all four cores busy. This estimates compute and creation, not storage, networking, credits, taxes or contract adjustments. Only receipts confirm the final bill.
 
 ### Browser comparisons

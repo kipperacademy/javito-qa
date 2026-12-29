@@ -1,6 +1,6 @@
 // Read-time projections, including for older reviews. Never insert inferred charges as receipts.
 // Reference prices and assumptions: README, “Local review costs”.
-const rates = "gpt-5.2+vercel-pro-iad1-2026-12-29";
+const rates = "gpt-5.2+gpt-6.3-astra+vercel-pro-iad1-2026-12-29";
 const sandboxStages = new Set(["qa_snapshot", "qa_head", "qa_base"]);
 type Count = number | string | null;
 export type Meter = {
@@ -31,9 +31,18 @@ function inference(row: Meter) {
   const input = count(row.uncachedInput),
     cached = count(row.cachedInput),
     output = count(row.output);
-  if (row.model !== "openai/gpt-5.2" || input === null || cached === null || output === null)
-    return null;
-  return fixed((input * 1.75 + cached * 0.175 + output * 14) / 1_000_000);
+  if (input === null || cached === null || output === null) return null;
+  if (row.model === "openai/gpt-5.2")
+    return fixed((input * 1.75 + cached * 0.175 + output * 14) / 1_000_000);
+  if (row.model === "openai/gpt-6.3-astra") {
+    // The entire request takes the long-context rate, including output.
+    const long = input + cached > 272_000;
+    return fixed(
+      (input * (long ? 16 : 8) + cached * (long ? 0.8 : 0.4) + output * (long ? 60 : 40)) /
+        1_000_000,
+    );
+  }
+  return null;
 }
 
 function sandbox(row: Meter): Range | null {

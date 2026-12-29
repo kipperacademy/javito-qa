@@ -45,6 +45,7 @@ test("goal: one bounded plan, paired targeted recording, separate verdict, cache
   const bodies: string[] = [];
   const gateway = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     const body = String(init.body);
+    assert.equal(new Headers(init.headers).get("ai-language-model-id"), "openai/gpt-6.3-astra");
     bodies.push(body);
     return reviewWire(
       JSON.stringify(
@@ -106,7 +107,7 @@ test("goal: one bounded plan, paired targeted recording, separate verdict, cache
     assert.equal(usage.sandboxes, 3);
     assert.equal(usage.calls, 2);
     assert.equal(usage.pricing, "estimate");
-    assert.equal(usage.gatewayUsd, 0.00055125);
+    assert.equal(usage.gatewayUsd, 0.00202);
     assert.ok(usage.usd.min > usage.gatewayUsd);
     assert.match(text, /\| Extra 1 +\| mobile +\| falhou +\| passou +\| Melhorou/);
     assert.match(text, /Galeria privada/);

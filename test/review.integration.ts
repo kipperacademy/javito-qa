@@ -62,6 +62,7 @@ test("pinned three-arm comparison, verified line, accounting, replay and failed 
   let calls = 0;
   const sent: string[] = [];
   const wire = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get("ai-language-model-id"), "openai/gpt-6.3-astra");
     sent.push(String(init.body));
     calls++;
     return reviewWire(
