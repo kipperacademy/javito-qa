@@ -1,0 +1,23 @@
+name: javito-sentinela
+services:
+  db:
+    image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    command: ["postgres", "-c", "hba_file=/etc/sentinela-pg_hba.conf"]
+    environment:
+      POSTGRES_DB: sentinela
+      POSTGRES_USER: sentinela_admin
+      POSTGRES_PASSWORD: ${SENTINELA_ADMIN_PASSWORD:?Run npm run setup}
+      APP_PASSWORD: ${SENTINELA_APP_PASSWORD:?Run npm run setup}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "127.0.0.1:${SENTINELA_PORT:-55432}:5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./db/pg_hba.conf:/etc/sentinela-pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sentinela_admin", "-d", "sentinela"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  data:

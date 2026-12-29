@@ -1,0 +1,46 @@
+{
+  "name": "javito-sentinela",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs && node src/cli.ts validate",
+    "db:up": "node src/cli.ts up",
+    "db:down": "node src/cli.ts down",
+    "db:migrate": "node src/cli.ts migrate",
+    "db:check": "node src/cli.ts check",
+    "index": "node src/cli.ts index",
+    "search": "node src/cli.ts search",
+    "flows": "node src/cli.ts flows",
+    "qa": "node src/cli.ts qa",
+    "qa:fixture": "node scripts/qa-local.mjs",
+    "costs": "node src/cli.ts costs",
+    "test": "node --test test/*.test.ts",
+    "test:db": "node --test test/*.integration.ts",
+    "lint": "biome check src test scripts",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "build": "node node_modules/typescript/bin/tsc -p tsconfig.build.json",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "dependencies": {
+    "@agent-browser/sandbox": "0.45.1",
+    "@astrojs/compiler": "4.0.0",
+    "@vercel/sandbox": "5.4.1",
+    "jsonc-parser": "3.3.1",
+    "pg": "8.23.1",
+    "postcss": "8.5.35",
+    "ts-parser": "npm:typescript@6.0.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "agent-browser": "0.45.1",
+    "playwright": "1.65.1",
+    "typescript": "7.1.2"
+  }
+}
