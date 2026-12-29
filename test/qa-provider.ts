@@ -45,7 +45,7 @@ export const success = {
   consoleErrors: 1,
 };
 
-export function provider(mode = "pass") {
+export function provider(mode = "pass", goal?: (side: string, device: string) => unknown) {
   const events: string[] = [];
   const directories: { command: string; cwd?: string | undefined }[] = [];
   let count = 0;
@@ -80,6 +80,10 @@ export function provider(mode = "pass") {
         if (mode === "cleanup") throw Error("secret-marker");
       },
       async readFile({ path }: { path: string }) {
+        if (goal && path.endsWith("goal.webm")) {
+          const header = Buffer.from("1a45dfa37765626d1f43b675", "hex");
+          return Readable.from([header, Buffer.alloc(256)]);
+        }
         return Readable.from([path.startsWith("tools/mobile/") ? png(390, 844) : png(1440, 900)]);
       },
       async writeFiles(files: { path: string }[]) {
@@ -107,29 +111,31 @@ export function provider(mode = "pass") {
         const body =
           args[0] === "-v"
             ? "v26.8.1"
-            : args[0] === "qa-driver.mjs"
-              ? JSON.stringify(
-                  broken
-                    ? {
-                        ...success,
-                        status: "fail",
-                        steps: [],
-                        stoppedAt: "home",
-                        invariant: "tracking-without-consent",
-                        captures: ["home"],
-                        activations: [],
-                        network: { blocked: 1, collector: 0, failedCollector: 0, checkout: 0 },
-                      }
-                    : success,
-                )
-              : JSON.stringify({
-                  success: true,
-                  data: {
-                    result: "HeadlessChrome/159.0.0.0",
-                    cdpUrl:
-                      "ws://127.0.0.1:12345/devtools/browser/00000000-0000-0000-0000-000000000000",
-                  },
-                });
+            : args[0] === "qa-goal.mjs" && goal
+              ? JSON.stringify(goal(side ?? "", args[1] ?? ""))
+              : args[0] === "qa-driver.mjs"
+                ? JSON.stringify(
+                    broken
+                      ? {
+                          ...success,
+                          status: "fail",
+                          steps: [],
+                          stoppedAt: "home",
+                          invariant: "tracking-without-consent",
+                          captures: ["home"],
+                          activations: [],
+                          network: { blocked: 1, collector: 0, failedCollector: 0, checkout: 0 },
+                        }
+                      : success,
+                  )
+                : JSON.stringify({
+                    success: true,
+                    data: {
+                      result: "HeadlessChrome/159.0.0.0",
+                      cdpUrl:
+                        "ws://127.0.0.1:12345/devtools/browser/00000000-0000-0000-0000-000000000000",
+                    },
+                  });
         return {
           wait: async () => ({
             exitCode: failedInstall || (mode === "build" && command === "npm run build") ? 1 : 0,

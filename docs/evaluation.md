@@ -2,7 +2,9 @@
 
 Two independent scores, each compared with Javito Sentinela's own history. No composite score or Kipper-specific benchmark in this phase.
 
-Every landing PR gets a review and relevant QA. Benchmark runs evaluate the **reviewer version**, not a landing change. Run a smoke subset on reviewer changes and both full suites for release candidates. Do not rerun unchanged benchmark configurations just because another landing PR arrived. Track evaluation spend separately.
+Phase 6 reviews are manual. [Phase 8](review-roadmap.md#phase-8-github-automation) targets every landing PR, with relevant QA subject to separate authorization. Before enabling comments, inspect paired private reviews for false positives, missed regressions, coverage gaps and cost. A Phase 6 `--compare` run measures the selected modes; it does not score accuracy.
+
+Benchmark runs evaluate the **reviewer version**, not a landing change. Run a smoke subset on reviewer changes and both full suites for release candidates. Do not rerun unchanged benchmark configurations just because another landing PR arrived. Track evaluation spend separately.
 
 ## Phase 5: score supplied reviews
 

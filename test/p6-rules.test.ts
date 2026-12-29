@@ -96,19 +96,19 @@ test("run distinguishes zero or rejected findings from invalid discovery and ver
   const review = await fixture(t);
   const draft = { findings: [{ anchor: 1, ...consent }] };
   const cases = [
-    ["reviewed", { findings: [] }],
-    ["reviewed", draft, { keep: [] }],
-    ["failed", { findings: [{ anchor: 5, ...price }] }],
-    ["failed", { findings: [{ anchor: 1, ...consent, remedy: "" }] }],
-    ["failed", draft, { keep: [2] }],
-    ["failed", draft, { keep: [1], findings: [{ anchor: 4, ...price }] }],
+    ["reviewed", undefined, { findings: [] }],
+    ["reviewed", undefined, draft, { keep: [] }],
+    ["failed", "anchor", { findings: [{ anchor: 5, ...price }] }],
+    ["failed", "schema", { findings: [{ anchor: 1, ...consent, remedy: "" }] }],
+    ["failed", "position", draft, { keep: [2] }],
+    ["failed", "schema", draft, { keep: [1], findings: [{ anchor: 4, ...price }] }],
   ] as const;
-  for (const [status, ...responses] of cases) {
+  for (const [status, failure, ...responses] of cases) {
     const { calls, report } = await review(...responses);
     assert.equal(calls.length, responses.length);
     assert.equal(report.status, status);
     assert.deepEqual(report.findings, []);
-    assert.equal(report.failure, status === "failed" ? "response" : undefined);
+    assert.equal(report.failure, failure);
   }
 });
 

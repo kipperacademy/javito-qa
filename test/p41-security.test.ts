@@ -61,11 +61,13 @@ for (const [fault, step] of [
       vm.runCommand = async (command) => {
         const result = await run(command);
         if (command.cmd !== "npm") return result;
-        if (command.args[0] === "ci")
+        if (command.args[0] === "ci") {
+          assert.ok(command.args.includes("--registry=https://registry.npmjs.org/"));
           installs.push({
             policy: vm.networkPolicy,
             ignoreScripts: command.args.includes("--ignore-scripts"),
           });
+        }
         const fail =
           (fault === "failed npm ci" && command.args[0] === "ci") ||
           (fault === "failed Playwright install" && command.args.includes("--prefix"));

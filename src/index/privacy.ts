@@ -32,7 +32,7 @@ export function eligible(path: string): boolean {
 
 const redacted = "[REDACTED]";
 const field =
-  /(?:vercel_(?:\w{1,64}_)?(?:id|key|token)|ai_gateway_(?:api_)?key|api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|secret(?:[ _-]?key)?|token|password|passwd|pwd|senha|authorization|cookie|session(?:[_-]?id)?|private[_-]?key|credentials?|e-?mail|phone|telefone|cpf|cnpj)/i;
+  /(?:vercel_(?:\w{1,64}_)?(?:id|key|token)|ai_gateway_(?:api_)?key|api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|secret(?:[ _-]?key)?|token|password|passwd|pwd|senha|authorization|cookie|session(?:[_-]?id)?|private[_-]?key|credentials?)/i;
 const fieldName = new RegExp(`${field.source}$`, "i");
 const possibleInitializer = new RegExp(String.raw`${field.source}(?![\w$])`, "i");
 // Markup can appear in code comments, templates and model prose, not
@@ -64,9 +64,11 @@ function hasSetting(text: string, prose: boolean): boolean {
   return false;
 }
 
-export function sensitiveProse(text: string): boolean {
+export function sensitiveProse(text: string, contacts: ContactPolicy = "mask"): boolean {
   return (
-    /vercel_\w{65}/i.test(text) || ambiguousSetting(text, true) || sanitizeValues(text) !== text
+    /vercel_\w{65}/i.test(text) ||
+    ambiguousSetting(text, true) ||
+    sanitizeValues(text, contacts) !== text
   );
 }
 
@@ -84,7 +86,7 @@ function mask(value: string): string {
 
 // Work with compiler byte offsets, not JS character indices. Sanitize embedded
 // scripts before the text pass can turn valid typed declarations into invalid TS.
-function maskAstro(source: string) {
+function maskAstro(source: string, contacts: ContactPolicy) {
   const { ast } = parse(source, {});
   const bytes = Buffer.from(source);
   const parts: string[] = [];
@@ -96,7 +98,7 @@ function maskAstro(source: string) {
     if (bytes.toString("utf8", offset, end) !== value) throw new Error("Invalid script span");
     parts.push(
       bytes.toString("utf8", cursor, offset),
-      replacement ?? sanitizeSource("embedded.ts", value),
+      replacement ?? sanitizeSource("embedded.ts", value, contacts),
     );
     cursor = end;
   }
@@ -153,23 +155,31 @@ function maskAstro(source: string) {
 
 // Mask initializers before splitting scripts. Let TypeScript find the end of
 // complex annotations (nested generics, intersections, comments, line breaks).
-export function sanitizeSource(path: string, source: string): string {
+// Contact copy is reviewable product behavior, not an ambiguous credential.
+// Keep masking literal personal data in the shared index and PR exports.
+type ContactPolicy = "mask" | "retain";
+export function sanitizeSource(
+  path: string,
+  source: string,
+  contacts: ContactPolicy = "mask",
+): string {
   // Bound repeated-prefix lookups without allowing oversized field names
   // to bypass initializer redaction.
   if (/vercel_\w{65}/i.test(source)) return "";
   // Markdown can embed block scalars, continued strings or fallback expressions.
   // There is no safe end to an ambiguous setting. Check before splitting chunks.
   if (ambiguousSetting(source, path.endsWith(".md"))) return /[\r\n]/.test(source) ? "" : redacted;
-  if (!possibleInitializer.test(source) && !source.includes("\\u")) return sanitizeValues(source);
+  if (!possibleInitializer.test(source) && !source.includes("\\u"))
+    return sanitizeValues(source, contacts);
   if (path.endsWith(".astro")) {
     try {
-      return sanitize(maskAstro(source));
+      return sanitize(maskAstro(source, contacts), contacts);
     } catch {
       // Never feed a failed privacy pass to the raw-text fallback.
       return "";
     }
   }
-  if (!/\.[cm]?[jt]sx?$/.test(path)) return sanitizeValues(source);
+  if (!/\.[cm]?[jt]sx?$/.test(path)) return sanitizeValues(source, contacts);
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
   let cursor = 0;
   const parts: string[] = [];
@@ -238,15 +248,15 @@ export function sanitizeSource(path: string, source: string): string {
   }
   visit(file);
   parts.push(source.slice(cursor));
-  return parts.length === 1 ? sanitizeValues(source) : sanitize(parts.join(""));
+  return parts.length === 1 ? sanitizeValues(source, contacts) : sanitize(parts.join(""), contacts);
 }
 
-export function sanitize(text: string): string {
-  return ambiguousSetting(text) ? mask(text) : sanitizeValues(text);
+export function sanitize(text: string, contacts: ContactPolicy = "mask"): string {
+  return ambiguousSetting(text) ? mask(text) : sanitizeValues(text, contacts);
 }
 
-function sanitizeValues(text: string): string {
-  return text
+function sanitizeValues(text: string, contacts: ContactPolicy = "mask"): string {
+  const credentialsMasked = text
     .toWellFormed()
     .replaceAll("\0", "�")
     .replace(
@@ -268,7 +278,9 @@ function sanitizeValues(text: string): string {
       return key + (/^\d+$/.test(value) ? "0" : redacted);
     })
     .replace(/(?:vcp_|vck_|vercel_|npm_|whsec_)[\w-]+/gi, redacted)
-    .replace(providerKey, redacted)
+    .replace(providerKey, redacted);
+  if (contacts === "retain") return credentialsMasked;
+  return credentialsMasked
     .replace(/[\w.+%-]{1,64}@[\w.-]+\.[a-z]{2,}/gi, redacted)
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, redacted)
     .replace(/\b(?:\d{3}\.\d{3}\.\d{3}|\d{2}\.\d{3}\.\d{3}\/\d{4})-\d{2}\b/g, redacted)

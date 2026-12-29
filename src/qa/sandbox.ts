@@ -7,7 +7,9 @@ import {
   type VercelSandboxSession,
 } from "@agent-browser/sandbox/vercel";
 import type { CommandFinished, Session } from "@vercel/sandbox";
+import type { Scenario } from "../index/profiles.ts";
 import { type Device, evidence, screenshot, viewports } from "./evidence.ts";
+import { collectGoal, type Target, unavailable } from "./goal.ts";
 import type { inputs } from "./inputs.ts";
 
 type Bundle = ReturnType<typeof inputs>;
@@ -194,7 +196,14 @@ export async function bootstrap(
   progress("dependency-install");
   await setup(
     "npm",
-    ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=1"],
+    [
+      "ci",
+      "--ignore-scripts",
+      "--registry=https://registry.npmjs.org/",
+      "--no-audit",
+      "--no-fund",
+      "--fetch-retries=1",
+    ],
     join(vm.cwd, "landing"),
   );
   progress("offline-policy");
@@ -221,7 +230,13 @@ const ready = `for(let n=0;n<40;n++){
  await new Promise(r=>setTimeout(r,200))
 }process.exit(1)`;
 
-async function viewport(vm: Session, signal: AbortSignal, dir: string, device: Device) {
+async function viewport(
+  vm: Session,
+  signal: AbortSignal,
+  dir: string,
+  device: Device,
+  scenario: Scenario,
+) {
   const tools = browser(vm, signal);
   try {
     await runAgentBrowserCommand(tools, ["open", "about:blank"]);
@@ -238,7 +253,7 @@ async function viewport(vm: Session, signal: AbortSignal, dir: string, device: D
     const cmd = requireSuccess(
       await exec(vm, {
         cmd: "node",
-        args: ["qa-driver.mjs", endpoint, device],
+        args: ["qa-driver.mjs", endpoint, device, "4321", scenario],
         cwd: join(vm.cwd, "tools", device),
         env: browserEnv(vm),
         signal,
@@ -247,9 +262,19 @@ async function viewport(vm: Session, signal: AbortSignal, dir: string, device: D
     );
     const report = evidence(await limited(cmd, signal));
     const images: string[] = [];
-    for (const page of report.captures) {
+    async function copy(page: (typeof report.captures)[number] | "failure") {
       const file = await vm.readFile({ path: `tools/${device}/${page}.png` }, { signal });
       images.push(await screenshot(file, device, dir, `${device}-${page}.png`));
+    }
+    for (const page of report.captures) await copy(page);
+    if (report.failureCapture) {
+      try {
+        await copy(report.failureCapture);
+      } catch {
+        // Missing or invalid optional pixels cannot erase a recorded failure.
+        signal.throwIfAborted();
+        delete report.failureCapture;
+      }
     }
     return { device, viewport: viewports[device], ...report, images };
   } finally {
@@ -263,10 +288,13 @@ export async function exercise(
   dir: string,
   signal: AbortSignal,
   progress: Progress,
+  frozenDriver?: Buffer,
+  scenario: Scenario = "club-offer",
+  target?: Target,
 ) {
   if (vm.networkPolicy !== "deny-all" || vm.routes.length) throw Error("Unsafe sandbox");
   progress("transfer");
-  const driver = await readFile("scripts/qa-driver.mjs");
+  const driver = frozenDriver ?? (await readFile("scripts/qa-driver.mjs"));
   await vm.writeFiles(
     [
       ...bundle.files.map((f) => ({ ...f, path: `landing/${f.path}` })),
@@ -274,6 +302,15 @@ export async function exercise(
         path: `tools/${device}/qa-driver.mjs`,
         content: driver,
       })),
+      ...(target
+        ? Object.keys(viewports).flatMap((device) => [
+            { path: `tools/${device}/qa-goal.mjs`, content: target.driver },
+            {
+              path: `tools/${device}/goal.json`,
+              content: Buffer.from(JSON.stringify(target.plan)),
+            },
+          ])
+        : []),
     ],
     { signal },
   );
@@ -311,7 +348,7 @@ export async function exercise(
   for (const device of ["desktop", "mobile"] as const) {
     progress(device);
     try {
-      results.push(await viewport(vm, signal, dir, device));
+      results.push(await viewport(vm, signal, dir, device, scenario));
     } catch {
       signal.throwIfAborted();
       results.push({
@@ -322,10 +359,37 @@ export async function exercise(
       });
     }
   }
+  const extra = [];
+  if (target) {
+    for (const device of ["desktop", "mobile"] as const) {
+      progress(`goal-${device}`);
+      try {
+        const command = requireSuccess(
+          await exec(vm, {
+            cmd: "node",
+            args: ["qa-goal.mjs", device],
+            cwd: join(vm.cwd, "tools", device),
+            env: { ...browserCache(vm), ...browserEnv(vm) },
+            signal,
+            timeoutMs: 100000,
+          }),
+        );
+        extra.push(
+          await collectGoal(target.plan, await limited(command, signal), device, dir, (name) =>
+            vm.readFile({ path: `tools/${device}/${name}` }, { signal }),
+          ),
+        );
+        signal.throwIfAborted();
+      } catch {
+        signal.throwIfAborted();
+        extra.push(unavailable());
+      }
+    }
+  }
   const status = results.some((r) => r.status === "fail")
     ? "fail"
     : results.every((r) => r.status === "pass") && Object.values(checks).every((c) => c === "pass")
       ? "pass"
       : "inconclusive";
-  return { status, build: "pass" as const, checks, results };
+  return { status, build: "pass" as const, checks, results, ...(target && { extra }) };
 }

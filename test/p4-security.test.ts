@@ -23,7 +23,7 @@ test("inputs excludes environment and cross-host files and rejects sensitive pat
     return new Map();
   });
   const prepare = () => inputs(git, "b".repeat(40));
-  assert.throws(prepare, /Missing or changed package\.json/);
+  assert.throws(prepare, /Missing package\.json/);
   for (const path of [
     "src/marker/.env.ts",
     "src/marker/customerRecords.ts",

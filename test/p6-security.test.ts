@@ -37,7 +37,7 @@ test("gateway isolates explicit credentials and rejects tool calls even on stop"
   assert.deepEqual(await gateway({ ...request, key: "" }), { failure: "access", usage: { model } });
   assert.equal(fetch.mock.callCount(), 0);
   assert.deepEqual(await gateway({ ...request, key }), {
-    failure: "response",
+    failure: "gateway-content",
     usage: { model, uncachedInput: 12, cachedInput: 5, output: 2 },
   });
   assert.equal(fallback.mock.callCount(), 0);
@@ -115,7 +115,7 @@ for (const stage of ["discover", "verify"]) {
     });
     const report = await run(db, job, { key, signal: new AbortController().signal, rerun: true });
     assert.equal(report.status, "failed");
-    assert.equal(report.failure, "response");
+    assert.equal(report.failure, "schema");
     assert.deepEqual(report.findings, []);
     const messages = (system: string, data: unknown) => [
       { role: "system", content: system },

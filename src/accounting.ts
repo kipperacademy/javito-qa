@@ -2,12 +2,17 @@ import type { Client } from "pg";
 
 type Scope =
   | { kind: "review"; pr: number; headSha: string }
+  | { kind: "local_review"; headSha: string }
   | { kind: "indexing" | "snapshot" | "evaluation" };
 
 export async function startRun(client: Client, scope: Scope): Promise<string> {
   const { rows } = await client.query<{ id: string }>(
     "INSERT INTO telemetry.runs(kind,pr,head_sha) VALUES ($1,$2,$3) RETURNING id",
-    scope.kind === "review" ? [scope.kind, scope.pr, scope.headSha] : [scope.kind, null, null],
+    [
+      scope.kind,
+      scope.kind === "review" ? scope.pr : null,
+      scope.kind === "review" || scope.kind === "local_review" ? scope.headSha : null,
+    ],
   );
   if (!rows[0]) throw new Error("Run was not created.");
   return rows[0].id;

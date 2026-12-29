@@ -42,6 +42,9 @@ export function qaScope(result: Awaited<ReturnType<typeof planFlows>>) {
     head,
     base: result.base,
     route: "/",
+    scenario: result.scenario,
+    baseScenario: result.baseScenario,
+    inactive: result.inactive,
     fixture: "preview / CLUB_OFFER_MODE=fixture / intercepted collector",
     flows: result.selected
       .filter((f) => f.smoke)

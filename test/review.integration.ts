@@ -87,7 +87,7 @@ test("pinned three-arm comparison, verified line, accounting, replay and failed 
   wire.mock.mockImplementation(async () => reviewWire('{"keep":[]}'));
   const invalid = await run(db, diff, { ...opts, rerun: true });
   assert.equal(invalid.status, "failed");
-  assert.equal(invalid.failure, "response");
+  assert.equal(invalid.failure, "schema");
   assert.equal(invalid.attempts[0].outcome, "failed");
   assert.deepEqual(invalid.findings, []);
   assert.equal((await run(db, diff, opts)).id, invalid.id);

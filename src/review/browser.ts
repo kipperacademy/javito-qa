@@ -1,7 +1,11 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { z } from "zod";
 import { SetupError } from "../config.ts";
+import type { Scenario } from "../index/profiles.ts";
 import { type Device, evidence, viewports } from "../qa/evidence.ts";
+import { consistentGoal, goalResult, planningSchema } from "../qa/goal.ts";
+import { compareRuns } from "../qa/regression.ts";
+import { agentBrowser, image, playwright } from "../qa/sandbox.ts";
 
 function invalid(field: string, expected: string): never {
   throw new SetupError(
@@ -9,7 +13,7 @@ function invalid(field: string, expected: string): never {
   );
 }
 
-function read(file: string): unknown {
+export function readEvidence(file: string): unknown {
   try {
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -163,12 +167,14 @@ function result(device: Device) {
   const observed = z
     .object({
       ...dimensions,
-      images: z.array(z.string()).max(2),
+      images: z.array(z.string()).max(7),
       status: outcome,
       steps: z.unknown(),
       stoppedAt: z.string().nullable(),
       startup: z.string().optional(),
       invariant: z.string().nullable(),
+      interaction: z.string().optional(),
+      failureCapture: z.string().optional(),
       original: z.unknown(),
       activations: z.unknown(),
       captures: z.unknown(),
@@ -180,9 +186,28 @@ function result(device: Device) {
         const json = JSON.stringify(driver);
         if (Buffer.byteLength(json) > 16384) throw Error();
         const report = evidence(json);
-        if (report.captures.length !== images.length || !consistentStop(report)) throw Error();
+        const { captures, failureCapture, interaction } = report;
+        const names = failureCapture ? [...captures, failureCapture] : captures;
+        if (
+          images.length !== names.length ||
+          // Older reports treated the two checkpoint filenames as opaque metadata.
+          ((failureCapture || captures.length > 2) &&
+            names.some((name, i) => images[i] !== `${device}-${name}.png`)) ||
+          !consistentStop(report)
+        )
+          throw Error();
         const { status, steps, stoppedAt, startup, invariant, network, consoleErrors } = report;
-        return { device, status, steps, stoppedAt, startup, invariant, network, consoleErrors };
+        return {
+          device,
+          status,
+          steps,
+          stoppedAt,
+          startup,
+          invariant,
+          interaction,
+          network,
+          consoleErrors,
+        };
       } catch {
         ctx.addIssue({ code: "custom", message: "incomplete driver evidence" });
         return z.NEVER;
@@ -208,20 +233,25 @@ const run = z.object({
       "serve",
       "desktop",
       "mobile",
+      "goal-desktop",
+      "goal-mobile",
     ])
     .optional(),
   exitCode,
   build: z.literal("pass").optional(),
   checks: z.object({ vitest: check, artifact: check, budget: check, playwright: check }).optional(),
+  extra: z.tuple([goalResult, goalResult]).optional(),
   results: z.tuple([result("desktop"), result("mobile")]).optional(),
 });
+const versions = z.object({ lock: z.string().regex(/^[a-f0-9]{64}$/) });
 const report = z.object({
-  pr: z.int().positive().max(2147483647),
   target: sha,
+  scenario: z.enum(["club-offer", "legacy-entry"]).optional(),
   head: sha,
   base: sha,
+  planning: planningSchema.optional(),
   snapshotAttempt: z.uuidv4(),
-  versions: z.object({ lock: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  versions: versions.optional(),
   route: z.literal("/"),
   fixture: z.literal("preview / CLUB_OFFER_MODE=fixture / intercepted collector"),
   downstreamCheckout: z.literal("not tested"),
@@ -260,6 +290,28 @@ const report = z.object({
       run,
       z.strictObject({ status: z.literal("not run"), reason: z.string() }),
     ])
+    .optional(),
+});
+
+const prReport = report.extend({
+  planning: z.never().optional(),
+  pr: z.int().positive().max(2147483647),
+  origin: z.never().optional(),
+  repository: z.never().optional(),
+  qaKey: z.never().optional(),
+  cancelled: z.never().optional(),
+});
+const localReport = report.extend({
+  origin: z.literal("local"),
+  repository: z.string().min(1),
+  qaKey: z.string().min(1),
+  cancelled: z.boolean(),
+  versions: versions
+    .extend({
+      image: z.literal(image),
+      agentBrowser: z.literal(agentBrowser),
+      playwright: z.literal(playwright),
+    })
     .optional(),
 });
 
@@ -304,27 +356,86 @@ function malformed(issue: z.core.$ZodIssue): never {
   invalid(field, "the original Phase 4 live F01–F03 report field");
 }
 
+function validated<T>(parsed: z.ZodSafeParseResult<T>): T {
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  if (issue) malformed(issue);
+  invalid("report", "a completed live Phase 4 report");
+}
+
 export function browser(
   file: string,
-  pins: { pr: number; target: string; base: string; head: string },
+  pins: { pr: number; target: string; base: string; head: string; scenario?: Scenario | undefined },
   equivalent?: () => string | undefined,
 ) {
-  const parsed = report.safeParse(read(file));
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    if (issue) malformed(issue);
-    invalid("report", "a completed live Phase 4 report");
-  }
-  const data = parsed.data;
+  const data = validated(prReport.safeParse(readEvidence(file)));
   for (const field of ["pr", "target", "base", "head"] as const) {
     if (data[field] !== pins[field])
       invalid(field, "an exact match for this review's PR and pinned SHAs");
   }
+  // Reports predating scenario selection always ran the club-offer checks.
+  if (pins.scenario && (data.scenario ?? "club-offer") !== pins.scenario)
+    invalid(
+      "scenario",
+      "the checkout scenario for the pinned head; regenerate QA for this revision",
+    );
+  return observations(data, equivalent).summary;
+}
+
+export function localBrowser(
+  value: unknown,
+  pins: {
+    repository: string;
+    target: string;
+    base: string;
+    head: string;
+    qaKey: string;
+    lock: string;
+    equivalent: boolean;
+    paired?: boolean;
+  },
+) {
+  if (value && typeof value === "object" && "pr" in value)
+    invalid("scope", "a local report without a PR");
+  const data = validated(localReport.safeParse(value));
+  for (const field of ["repository", "target", "base", "head", "qaKey"] as const) {
+    if (data[field] !== pins[field])
+      invalid(field, "an exact match for the local repository, pinned SHAs and QA configuration");
+  }
+  const { cancelled, cleanup, headRun, baseRun } = data;
+  if (Boolean(data.planning) !== Boolean(pins.paired))
+    invalid("planning", "the paired local QA protocol");
+  if (headRun && data.versions?.lock !== pins.lock)
+    invalid("versions.lock", "the pinned head lockfile digest");
+  if (data.status !== (cleanup && !cancelled && headRun ? headRun.status : "inconclusive"))
+    invalid("status", "a result consistent with cancellation, cleanup and head evidence");
+  if (baseRun?.status === "not run") {
+    const reason = cancelled
+      ? "Cancelled"
+      : !pins.paired && headRun?.status === "pass"
+        ? "No unexpected result"
+        : !headRun?.cleanup
+          ? "Cleanup unconfirmed"
+          : !pins.equivalent
+            ? "Equivalent base inputs unavailable"
+            : undefined;
+    if (baseRun.reason !== reason)
+      invalid("baseRun", "a replay or a matching reason for skipping it");
+  } else if (baseRun && !pins.equivalent) {
+    invalid("baseRun", "a replay only with equivalent merge-base inputs");
+  }
+  return { ...observations(data, () => (pins.equivalent ? pins.lock : undefined)), cancelled };
+}
+
+function observations(data: z.infer<typeof report>, equivalent?: () => string | undefined) {
   const { cleanup, stoppedAt, exitCode, headRun, baseRun } = data;
   const baseReplay = baseRun?.status === "not run" ? undefined : baseRun;
-  const attempts = [data.snapshotAttempt, headRun?.attempt, baseReplay?.attempt].filter(
-    (id) => id !== undefined,
-  );
+  const attempts = [
+    data.planning?.attempt,
+    data.snapshotAttempt,
+    headRun?.attempt,
+    baseReplay?.attempt,
+  ].filter((id) => id !== undefined);
   if (new Set(attempts.map((id) => id.toLowerCase())).size !== attempts.length)
     invalid("attempt", "distinct snapshot, head and base UUIDs");
   if (stoppedAt ? headRun || baseRun : !baseRun || exitCode !== undefined)
@@ -338,10 +449,18 @@ export function browser(
     )
   )
     invalid("headRun", "completed head evidence or an explicit infrastructure stop");
-  if (baseReplay && (!headRun?.cleanup || headRun.status === "pass"))
-    invalid("baseRun", "a replay only after a non-passing, cleaned-up head run");
-  const head = headRun && summarize("headRun", headRun, pins.head);
-  const base = baseReplay && summarize("baseRun", baseReplay, pins.base);
+  if (baseReplay && (!headRun?.cleanup || (!data.planning && headRun.status === "pass")))
+    invalid("baseRun", "a cleaned-up head and eligible replay");
+  const plan = data.planning?.plan;
+  for (const run of [headRun, baseReplay]) {
+    if (!run) continue;
+    if (plan?.steps.length && run.results) {
+      if (!run.extra?.every((row) => consistentGoal(row, plan)))
+        invalid("extra", "matching steps, captures and recording for both devices");
+    } else if (run.extra) invalid("extra", "no observations without a plan and browser results");
+  }
+  const head = headRun && summarize("headRun", headRun, data.head);
+  const base = baseReplay && summarize("baseRun", baseReplay, data.base);
   if (
     (cleanup && (headRun?.cleanup === false || baseReplay?.cleanup === false)) ||
     (data.status !== "inconclusive" && (!cleanup || data.status !== headRun?.status))
@@ -353,7 +472,34 @@ export function browser(
   const candidate =
     data.status === "fail" && head?.complete && base?.observations?.status === "pass";
   if (candidate && data.versions && equivalent?.() === data.versions.lock) status = "suspected";
-  return {
+  const paired = data.planning
+    ? compareRuns(
+        baseReplay,
+        headRun,
+        plan ?? null,
+        cleanup && data.status === headRun?.status && !("cancelled" in data && data.cancelled),
+      )
+    : undefined;
+  if (paired?.status === "suspected") status = "suspected";
+  else if (paired?.incomplete || headRun?.extra?.some((row) => row.status !== "pass"))
+    status = "inconclusive";
+  const targeted = data.planning
+    ? {
+        plan: plan ?? null,
+        head: headRun?.extra?.map(({ status, steps }, i) => ({
+          device: i === 0 ? "desktop" : "mobile",
+          status,
+          steps,
+        })),
+        base: baseReplay?.extra?.map(({ status, steps }, i) => ({
+          device: i === 0 ? "desktop" : "mobile",
+          status,
+          steps,
+        })),
+      }
+    : undefined;
+  const summary = {
+    ...(paired && { regression: paired, targeted }),
     status,
     flows: data.flows.map(({ id }) => id),
     head: head?.observations,
@@ -369,9 +515,15 @@ export function browser(
       "Untrusted fixture observations, not proof of a regression or release readiness.",
       "Chromium only; no Safari, real analytics, downstream checkout or payment.",
       ...(!base?.observations ? ["No browser comparison with the merge base."] : []),
+      ...(!paired && head?.observations?.status === "fail" && base?.observations?.status === "fail"
+        ? [
+            "Both head and merge base failed. Compare steps and devices; this does not establish a regression.",
+          ]
+        : []),
       ...(candidate && status !== "suspected"
         ? ["Equivalent dependency inputs not confirmed."]
         : []),
     ],
   };
+  return { summary, attempts };
 }

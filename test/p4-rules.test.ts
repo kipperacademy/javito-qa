@@ -23,6 +23,80 @@ test("only bounded startup diagnostics on home infrastructure failures", () => {
   assert.throws(() => parse({ ...success, startup: "connect" }));
 });
 
+test("interaction diagnostics are allowlisted and cannot replace checkpoint captures", () => {
+  const failure = {
+    ...success,
+    status: "fail",
+    steps: [],
+    stoppedAt: "home",
+    invariant: "interaction",
+    interaction: "hero-link",
+    failureCapture: "failure",
+    original: null,
+    activations: [],
+    captures: [],
+    network: { checkout: 0, collector: 0, failedCollector: 0, blocked: 0 },
+  };
+  assert.deepEqual(parse(failure), failure);
+  const legacy = { ...failure, interaction: undefined, failureCapture: undefined };
+  assert.equal(parse(legacy).status, "fail");
+  for (const change of [
+    { failureCapture: "../private" },
+    { captures: ["failure"] },
+    { captures: ["home"], original: success.original },
+    { interaction: "private-marker" },
+    { interaction: "faq" },
+    { original: success.original },
+    { interaction: "intro-link", original: { ...success.original, fixtureOffer: false } },
+    { invariant: "hero" },
+    { ...legacy, status: "inconclusive", invariant: "infrastructure", failureCapture: "failure" },
+    {
+      steps: ["home"],
+      stoppedAt: "pricing",
+      original: success.original,
+      interaction: "hero-navigation",
+    },
+  ])
+    assert.throws(() => parse({ ...failure, ...change }));
+  assert.throws(() => parse({ ...success, failureCapture: "failure" }));
+  assert.throws(() => parse({ ...success, interaction: "intro-link" }));
+});
+
+test("interaction diagnostics respect the checkout placement, input order and consent stage", () => {
+  for (const [step, count, valid, invalid] of [
+    ["undecided", 0, "intro-activation", "offer-activation"],
+    ["refused", 1, "decline-consent", "accept-consent"],
+    ["accepted", 2, "accept-consent", "offer-reachability"],
+    ["accepted", 3, "offer-popup", "accept-consent"],
+    ["accepted", 4, "offer-link", "offer-popup"],
+    ["collector-failure", 4, "intro-popup", "offer-popup"],
+    ["revoked", 5, "revoke-consent", "accept-consent"],
+    ["revoked", 6, "intro-link", "open-consent"],
+  ] as const) {
+    const report = {
+      ...success,
+      status: "fail",
+      invariant: "interaction",
+      stoppedAt: step,
+      interaction: valid,
+      steps: success.steps.slice(0, success.steps.indexOf(step)),
+      activations: success.activations.slice(0, count),
+      network: {
+        checkout: count,
+        collector: Math.max(0, count - 2),
+        failedCollector: Number(count >= 5),
+        blocked: 0,
+      },
+    };
+    assert.deepEqual(parse(report), report);
+    assert.throws(() => parse({ ...report, interaction: invalid }));
+    if (count === 3) {
+      assert.throws(() => parse({ ...report, network: { ...report.network, collector: 0 } }));
+      assert.throws(() => parse({ ...report, interaction: "intro-popup" }));
+    }
+  }
+});
+
 test("F01–F03 passes require the complete journey, original offer and both captures", () => {
   assert.deepEqual(viewports, { desktop: [1440, 900], mobile: [390, 844] });
   assert.deepEqual(parse(success), success);

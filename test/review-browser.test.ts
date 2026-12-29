@@ -217,6 +217,69 @@ test("browser rejects failure evidence impossible at the driver's stopped step",
     rejected(() => check(change), "headRun.results");
 });
 
+test("browser projects only the timed-out interaction and never credits a failure image", (t) => {
+  const { summarize } = temp(t);
+  const report = comparison();
+  const { headRun } = report;
+  const [desktop, mobile] = headRun.results;
+  const check = (change: object) =>
+    summarize(
+      { ...report, headRun: { ...headRun, results: [{ ...desktop, ...change }, mobile] } },
+      () => report.versions.lock,
+    );
+  const home = {
+    steps: [],
+    stoppedAt: "home",
+    original: null,
+    invariant: "interaction",
+    interaction: "hero-link",
+    failureCapture: "failure",
+    captures: [],
+    images: ["desktop-failure.png"],
+  };
+  const summary = check(home);
+  const result = summary.head?.results[0];
+  assert.ok(result && "interaction" in result);
+  assert.equal(result.interaction, "hero-link");
+  assert.deepEqual(result.steps, []);
+  assert.doesNotMatch(JSON.stringify(summary), /\.png|images|captures|failureCapture/);
+  assert.equal(
+    check({ ...home, interaction: undefined, failureCapture: undefined, images: [] }).status,
+    summary.status,
+  );
+  const pricing = {
+    invariant: "interaction",
+    interaction: "faq",
+    failureCapture: "failure",
+    images: ["desktop-home.png", "desktop-price.png", "desktop-failure.png"],
+  };
+  assert.equal(check(pricing).status, "suspected");
+  const beforePrice = {
+    ...pricing,
+    interaction: "hero-navigation",
+    captures: ["home"],
+    images: ["desktop-home.png", "desktop-failure.png"],
+  };
+  assert.equal(check(beforePrice).status, "suspected");
+  for (const change of [
+    { ...home, interaction: secret },
+    { ...home, images: [] },
+    { ...home, images: ["mobile-failure.png"] },
+    { ...home, failureCapture: secret },
+    {
+      ...home,
+      interaction: undefined,
+      invariant: "blocked-request",
+      network: { ...desktop?.network, blocked: 1 },
+    },
+    { ...pricing, interaction: "hero-navigation" },
+    { ...pricing, failureCapture: undefined },
+    { ...beforePrice, interaction: "faq" },
+    { ...beforePrice, interaction: undefined, invariant: "fixture-price" },
+  ])
+    rejected(() => check(change), "headRun.results");
+});
+
 test("browser ties click invariants to the observed activation and attribution", (t) => {
   const { summarize } = temp(t);
   const report = comparison();

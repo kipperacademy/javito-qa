@@ -1,6 +1,7 @@
 import type { Client } from "pg";
 import { SetupError } from "../config.ts";
 import type { LandingGit } from "./git.ts";
+import { notApplicable, profile, type Scenario, scenarioSQL } from "./profiles.ts";
 import { revision } from "./revision.ts";
 
 export interface Flow {
@@ -160,8 +161,8 @@ export async function planFlows(
   changes?: ReturnType<LandingGit["changes"]>,
 ) {
   const revisions = [revision(base), revision(head)];
-  const found = await db.query<{ revision: string }>(
-    'SELECT revision FROM "index".revisions WHERE revision=ANY($1)',
+  const found = await db.query<{ revision: string; scenario: Scenario }>(
+    `SELECT revision,${scenarioSQL} AS scenario FROM "index".revisions r WHERE revision=ANY($1)`,
     [revisions],
   );
   for (const sha of new Set([base, head])) {
@@ -170,13 +171,18 @@ export async function planFlows(
         `Revision ${sha} not indexed. Run npm run index -- ${target} ${head} and retry.`,
       );
   }
-  const { rows: registry } = await db.query<Flow>(
+  const layout = (sha: string) =>
+    found.rows.find((r) => r.revision === revision(sha))?.scenario ?? "club-offer";
+  const scenario = layout(head);
+  const baseScenario = layout(base);
+  const { rows: approved } = await db.query<Flow>(
     "SELECT * FROM knowledge.flows ORDER BY priority,id",
   );
-  if (registry.length !== 25)
+  if (approved.length !== 25)
     throw new SetupError(
       "Incomplete flow registry. Check local migrations and restore the approved registry.",
     );
+  const registry = profile(approved, scenario);
   const diff = changes ?? git.changes(base, head);
   const withEdges = diff.paths.size > 0;
   const { rows } = await db.query<File>(
@@ -194,7 +200,14 @@ export async function planFlows(
   );
   const tree = (sha: string) =>
     new Map(rows.filter((r) => r.revision === revision(sha)).map((f) => [f.path, f]));
-  const plan = selectFlows(registry, withEdges ? tree(base) : new Map(), tree(head), diff);
+  const present = new Set(rows.map((f) => f.path));
+  const inactive = registry.filter((f) => notApplicable(f, scenario, present)).map((f) => f.id);
+  const plan = selectFlows(
+    registry.filter((f) => !inactive.includes(f.id)),
+    withEdges ? tree(base) : new Map(),
+    tree(head),
+    diff,
+  );
   const gaps =
     plan.broadenedBy.some((r) => r !== "global") ||
     plan.selected.some((f) => f.missingAnchors.length);
@@ -208,6 +221,9 @@ export async function planFlows(
     base,
     head,
     registryMatchesHead,
+    scenario,
+    baseScenario,
+    inactive,
     next: registryMatchesHead ? next : `Check the mapping against this revision. ${next}`,
     ...plan,
   };

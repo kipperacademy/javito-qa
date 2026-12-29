@@ -16,7 +16,7 @@ const order = [
 ] as const;
 const count = z.int().nonnegative().max(100000);
 const step = z.enum(order);
-const images = ["home", "price"] as const;
+const images = order.map((name) => (name === "pricing" ? "price" : name));
 const activationOrder = [
   "undecided",
   "refused",
@@ -60,6 +60,32 @@ const schema = z.strictObject({
     ])
     .optional(),
   invariant: z.union([failure, z.enum(["infrastructure", "interception"])]).nullable(),
+  interaction: z
+    .enum([
+      "hero-link",
+      "mobile-menu",
+      "intro-link",
+      "offer-link",
+      "hero-reachability",
+      "hero-navigation",
+      "pricing-section",
+      "faq",
+      "intro-price",
+      "offer-price",
+      "faq-price",
+      "intro-reachability",
+      "offer-reachability",
+      "intro-activation",
+      "offer-activation",
+      "intro-popup",
+      "offer-popup",
+      "decline-consent",
+      "open-consent",
+      "accept-consent",
+      "revoke-consent",
+    ])
+    .optional(),
+  failureCapture: z.literal("failure").optional(),
   captures: z.array(z.enum(images)).max(images.length),
   original: z
     .strictObject({ target: z.enum(["academy-checkout", "other"]), fixtureOffer: z.boolean() })
@@ -82,6 +108,54 @@ const schema = z.strictObject({
   }),
   consoleErrors: count,
 });
+// Older drivers reported only the invariant. A new operation must be reachable
+// at the recorded point in the journey, independently of any failure image.
+function consistentInteraction(report: z.infer<typeof schema>) {
+  const { interaction, invariant, stoppedAt, captures, original, activations, network } = report;
+  if (interaction === undefined) return true;
+  if (invariant !== "interaction" || stoppedAt === null) return false;
+  const link = interaction === "intro-link" || interaction === "offer-link";
+  if (stoppedAt === "home") {
+    if (captures.length) return false;
+    if (interaction === "hero-link" || interaction === "mobile-menu") return original === null;
+    return link && (!original || (original.target === "academy-checkout" && original.fixtureOffer));
+  }
+  if (stoppedAt === "pricing") {
+    return captures.length === 1
+      ? ["hero-reachability", "hero-navigation", "pricing-section"].includes(interaction)
+      : [
+          "faq",
+          "intro-price",
+          "offer-price",
+          "faq-price",
+          "intro-reachability",
+          "offer-reachability",
+        ].includes(interaction);
+  }
+  const last = activations.at(-1);
+  const started = last?.step === stoppedAt;
+  switch (interaction) {
+    case "decline-consent":
+      return !started && stoppedAt === "refused";
+    case "open-consent":
+      return !started && (stoppedAt === "accepted" || stoppedAt === "revoked");
+    case "accept-consent":
+      return !started && stoppedAt === "accepted";
+    case "revoke-consent":
+      return !started && stoppedAt === "revoked";
+  }
+  // Both original links are rechecked before each click and again after a
+  // matching popup. Reachability, activation and popup waits precede its record.
+  if (link) return !started || last.destinationMatched;
+  if (activationOrder[activations.length] !== stoppedAt) return false;
+  if (started && (!last.destinationMatched || last.attribution !== "valid" || !network.collector))
+    return false;
+  const placement = activations.length % 2 === 0 ? "intro" : "offer";
+  return [`${placement}-reachability`, `${placement}-activation`, `${placement}-popup`].includes(
+    interaction,
+  );
+}
+
 export function evidence(json: string) {
   const report = schema.parse(JSON.parse(json));
   const next = order[report.steps.length] ?? null;
@@ -103,13 +177,18 @@ export function evidence(json: string) {
   if (
     steps.some((name, i) => name !== order[i]) ||
     captures.some((name, i) => name !== images[i] || i > steps.length) ||
-    captures.length < Math.min(steps.length, images.length) ||
+    // Legacy drivers stopped taking checkpoint screenshots after home and price.
+    (captures.length > 2
+      ? captures.length !== steps.length
+      : captures.length < Math.min(steps.length, 2)) ||
     (steps.length > 0 && (original?.target !== "academy-checkout" || !original.fixtureOffer)) ||
     activations.length < required ||
     (status === "pass") !== (invariant === null) ||
     (status === "fail") !== failure.safeParse(invariant).success ||
     report.stoppedAt !== next ||
     (report.startup !== undefined && (next !== "home" || invariant !== "infrastructure")) ||
+    (report.failureCapture !== undefined && status !== "fail") ||
+    !consistentInteraction(report) ||
     (report.status === "pass") !== (next === null) ||
     failedCollector > collector ||
     (report.status === "pass" &&

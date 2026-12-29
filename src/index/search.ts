@@ -3,6 +3,7 @@ import type { Client } from "pg";
 import { SetupError } from "../config.ts";
 import { type Flow, links } from "./flows.ts";
 import { sanitize } from "./privacy.ts";
+import { profile, type Scenario, scenarioSQL } from "./profiles.ts";
 import { revision } from "./revision.ts";
 import { modelVersion, queryVector } from "./semantic.ts";
 
@@ -39,8 +40,8 @@ export const emptyHint =
 export async function search(db: Client, sha: string, term: string, key?: string) {
   const query = validateSearch(sha, term);
   const rev = revision(sha);
-  const found = await db.query<{ searchable: boolean; registry: Flow[] }>(
-    `SELECT (SELECT json_agg(k ORDER BY id) FROM knowledge.flows k) AS registry, EXISTS(SELECT FROM "index".manifest JOIN "index".chunks USING(file_id) WHERE revision=$1) AS searchable FROM "index".revisions WHERE revision=$1`,
+  const found = await db.query<{ searchable: boolean; registry: Flow[]; scenario: Scenario }>(
+    `SELECT ${scenarioSQL} AS scenario, (SELECT json_agg(k ORDER BY id) FROM knowledge.flows k) AS registry, EXISTS(SELECT FROM "index".manifest JOIN "index".chunks USING(file_id) WHERE revision=$1) AS searchable FROM "index".revisions r WHERE revision=$1`,
     [rev],
   );
   if (!found.rowCount)
@@ -54,13 +55,15 @@ export async function search(db: Client, sha: string, term: string, key?: string
       SELECT FROM "index".chunks c WHERE c.file_id=m.file_id AND lower(symbol)=lower($2)))`,
     [rev, query],
   );
-  const mapped = (found.rows[0].registry ?? []).filter((flow) =>
+  const mapped = profile(found.rows[0].registry ?? [], found.rows[0].scenario).filter((flow) =>
     seeds.rows.some((s) => links(flow, s.path)),
   );
   const anchors = [...new Set(mapped.flatMap((f) => [...f.contracts, ...f.tests]))];
   // Reserve the original consent evidence before admitting duplicate exact symbols.
   const consentSources = [
-    "src/modules/analytics/shared-preference.ts",
+    found.rows[0].scenario === "legacy-entry"
+      ? "src/modules/analytics/browser.ts"
+      : "src/modules/analytics/shared-preference.ts",
     "src/components/Consent.astro",
   ];
   const consent = seeds.rows.some((s) => consentSources.includes(s.path))

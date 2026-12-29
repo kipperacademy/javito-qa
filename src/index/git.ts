@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { devNull, homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { SetupError } from "../config.ts";
 import { eligible } from "./privacy.ts";
 
@@ -10,11 +10,29 @@ const maxBlobBytes = 1024 * 1024;
 const maxTotalBytes = 32 * maxBlobBytes;
 const batchSize = 32;
 
+// Accept short local names only, never revision syntax, namespaces or abbreviated IDs.
+function localBranch(ref: string) {
+  return (
+    !/^(?:refs\/|origin\/|[A-Fa-f0-9]{4,}$|[A-Z_]+_HEAD$)/.test(ref) &&
+    !ref.includes("..") &&
+    ref
+      .split("/")
+      .every(
+        (part) =>
+          /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part) &&
+          !part.endsWith(".") &&
+          !part.endsWith(".lock"),
+      )
+  );
+}
+
 function gitError() {
   return new SetupError(
     "Cannot read local landing Git objects. Check the repository and pinned revisions.",
   );
 }
+
+export class TransferLimit extends SetupError {}
 
 export class LandingGit {
   readonly #directory: string;
@@ -30,6 +48,8 @@ export class LandingGit {
         [
           "-C",
           this.#directory,
+          "--git-dir=.git",
+          "--work-tree=.",
           "--no-replace-objects",
           "-c",
           `core.hooksPath=${devNull}`,
@@ -44,7 +64,6 @@ export class LandingGit {
           maxBuffer: maxTotalBytes + batchSize * 128,
           env: {
             PATH: process.env.PATH,
-            GIT_CEILING_DIRECTORIES: dirname(this.#directory),
             GIT_CONFIG_NOSYSTEM: "1",
             GIT_CONFIG_GLOBAL: devNull,
             GIT_GRAFT_FILE: devNull,
@@ -74,19 +93,41 @@ export class LandingGit {
   }
 
   pin(ref: string): string {
-    const sha =
-      ref === "origin/main"
-        ? this.#read(["show-ref", "--verify", "--hash", "refs/remotes/origin/main"])
-            .toString()
-            .trim()
+    if (ref !== "origin/main" && !oid.test(ref))
+      throw new SetupError("Expected a full lowercase Git object ID.");
+    return this.resolveCommit(ref);
+  }
+
+  resolveCommit(ref: string): string {
+    let name: string | undefined;
+    if (ref === "HEAD") name = "HEAD";
+    else if (ref === "origin/main") name = "refs/remotes/origin/main";
+    else if (!oid.test(ref)) {
+      if (!localBranch(ref))
+        throw new SetupError(
+          "Expected HEAD, origin/main, a short local branch name or a full lowercase commit SHA.",
+        );
+      name = `refs/heads/${ref}`;
+    }
+    try {
+      const sha = name
+        ? this.#read(["show-ref", "--verify", "--hash", name]).toString().trim()
         : ref;
-    this.#sizes([sha], "commit");
-    return sha;
+      this.#sizes([sha], "commit");
+      return sha;
+    } catch {
+      throw new SetupError(`Cannot resolve ${ref} to a commit in the local landing repository.`);
+    }
   }
 
   mergeBase(base: string, head: string): string {
     this.#sizes([base, head], "commit");
-    const sha = this.#read(["merge-base", "--all", base, head]).toString().trim();
+    let sha: string;
+    try {
+      sha = this.#read(["merge-base", "--all", base, head]).toString().trim();
+    } catch {
+      throw new SetupError("Cannot find a common Git merge base in the local landing repository.");
+    }
     if (!oid.test(sha)) throw new SetupError("Expected a unique Git merge base.");
     return sha;
   }
@@ -169,7 +210,7 @@ export class LandingGit {
   // Unlike the searchable index, a build needs every byte of every file. Count
   // aliases at their full materialized size before fetching unique payloads.
   binaryBlobs(ids: string[]): Map<string, Buffer> {
-    if (ids.length > 5_000) throw new SetupError("QA inputs exceed the 5,000 file limit.");
+    if (ids.length > 5_000) throw new TransferLimit("QA inputs exceed the 5,000 file limit.");
     const blobs = new Map<string, Buffer>();
     if (!ids.length) return blobs;
     const unique = new Map<string, { id: string; size: number }>();
@@ -177,7 +218,7 @@ export class LandingGit {
     for (const blob of this.#sizes(ids, "blob")) {
       total += blob.size;
       if (blob.size > 10 * 1024 * 1024 || total > maxTotalBytes)
-        throw new SetupError("QA inputs exceed 10 MiB per file or 32 MiB in total.");
+        throw new TransferLimit("QA inputs exceed 10 MiB per file or 32 MiB in total.");
       unique.set(blob.id, blob);
     }
     const objects = [...unique.values()];

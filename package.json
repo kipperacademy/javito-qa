@@ -2,6 +2,9 @@
   "name": "javito-sentinela",
   "version": "0.1.0",
   "private": true,
+  "bin": {
+    "sentinela": "scripts/sentinela.mjs"
+  },
   "type": "module",
   "engines": {
     "node": ">=26 <27"
@@ -37,6 +40,7 @@
     "jsonc-parser": "3.3.1",
     "pg": "8.23.1",
     "postcss": "8.5.35",
+    "semver": "7.8.6",
     "ts-parser": "npm:typescript@6.0.3",
     "zod": "4.6.7"
   },
@@ -44,6 +48,7 @@
     "@biomejs/biome": "2.6.12",
     "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
+    "@types/semver": "7.8.0",
     "agent-browser": "0.45.1",
     "playwright": "1.65.1",
     "typescript": "7.1.2"

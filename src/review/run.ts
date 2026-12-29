@@ -5,11 +5,14 @@ import { SetupError } from "../config.ts";
 import type { Answer, gateway } from "./gateway.ts";
 import type { Material } from "./material.ts";
 import {
+  assessed,
   candidates,
   confirmed,
   discovery,
+  goalDiscovery,
   model,
   type Proposal,
+  ProtocolError,
   verification,
 } from "./protocol.ts";
 
@@ -23,8 +26,13 @@ interface Options {
 type Result = {
   status: "reviewed" | "failed" | "cancelled" | "pending-or-interrupted" | "unreviewable";
   findings: (Omit<Proposal, "anchor"> & { path: string; line: number; side: string })[];
+  assessment?: {
+    verdict: ReturnType<typeof assessed>["assessment"]["verdict"];
+    reason: string;
+    evidence: { path: string; side: string; line: number }[];
+  };
   elapsedMs?: number;
-  failure?: Answer["failure"];
+  failure?: Answer["failure"] | "response"; // v1 reports used "response".
 };
 
 export async function show(db: Client, id: string) {
@@ -45,7 +53,7 @@ export async function show(db: Client, id: string) {
   const { rows: attempts } = await db.query(
     `SELECT id,stage,outcome,elapsed_ms::int AS "elapsedMs",model,
     uncached_input_tokens AS "uncachedInput",cached_input_tokens AS "cachedInput",output_tokens AS output,
-    coalesce(reconciled_usd,estimated_usd) AS usd, CASE WHEN reconciled_usd IS NOT NULL THEN 'receipt'
+    pricing_version AS "pricingVersion", coalesce(reconciled_usd,estimated_usd) AS usd, CASE WHEN reconciled_usd IS NOT NULL THEN 'receipt'
       WHEN estimated_usd IS NOT NULL THEN 'estimate' ELSE 'unknown' END AS pricing
     FROM telemetry.attempts a LEFT JOIN telemetry.receipts b ON b.attempt_id=a.id WHERE run_id=$1 ORDER BY recorded_at,id`,
     [id],
@@ -56,6 +64,7 @@ export async function show(db: Client, id: string) {
     status: result.status,
     mode: report.scope.mode,
     findings: result.findings,
+    ...(result.assessment && { assessment: result.assessment }),
     elapsedMs: result.elapsedMs,
     failure: result.failure,
     attempts,
@@ -67,13 +76,16 @@ export async function show(db: Client, id: string) {
 async function analyze(db: Client, id: string, job: Material, options: Options): Promise<Result> {
   const { key, signal } = options;
   const { lines } = job.input;
+  const local = job.scope.pr === undefined;
   const started = performance.now();
+  let assessment: Result["assessment"];
   let failure: Answer["failure"];
   function result(status: Result["status"], approved: Proposal[] = []): Result {
     return {
       status,
       elapsedMs: Math.round(performance.now() - started),
-      ...(status === "failed" && { failure: failure ?? "response" }),
+      ...(assessment && { assessment }),
+      ...(status === "failed" && { failure: failure ?? "sdk" }),
       findings: approved.map(({ anchor, ...fields }) => {
         const hit = lines[anchor - 1];
         if (!hit) throw new Error("Unreachable anchor");
@@ -95,17 +107,40 @@ async function analyze(db: Client, id: string, job: Material, options: Options):
         model,
         signal,
         key,
-        system: proposals ? verification : discovery,
+        local,
+        system: proposals ? verification : job.input.diffGoal ? goalDiscovery : discovery,
         prompt: JSON.stringify({ ...job.input, candidates: proposals }),
       });
-      if (answer.text && !signal.aborted)
-        accepted = proposals
-          ? confirmed(answer.text, proposals)
-          : candidates(answer.text, lines.length);
-    } catch {
+      failure = answer.failure;
+      if (!failure && !signal.aborted) {
+        const text = answer.text ?? "";
+        if (!proposals && job.input.diffGoal) {
+          const batch = assessed(text, lines.length);
+          const { anchors, verdict, reason } = batch.assessment;
+          const targeted = job.input.browser?.targeted;
+          const conflict =
+            verdict === "met" &&
+            targeted &&
+            (!targeted.head || targeted.head.some((row) => row.status !== "pass"));
+          assessment = {
+            verdict: conflict ? "inconclusive" : verdict,
+            reason: conflict
+              ? "O modelo indicou sucesso, mas o QA extra não confirmou o objetivo nos dois dispositivos."
+              : reason,
+            evidence: anchors.map((anchor) => {
+              const hit = lines[anchor - 1];
+              if (!hit) throw new ProtocolError("anchor");
+              return { path: hit.path, side: hit.side, line: hit.line };
+            }),
+          };
+          accepted = batch.findings;
+        } else
+          accepted = proposals ? confirmed(text, proposals) : candidates(text, lines.length, local);
+      }
+    } catch (error) {
       // Never include provider errors, untrusted output or schema diagnostics.
+      failure = error instanceof ProtocolError ? error.code : "sdk";
     }
-    failure = answer.failure;
     const attempt: Attempt = {
       id: randomUUID(),
       runId: id,
@@ -113,6 +148,7 @@ async function analyze(db: Client, id: string, job: Material, options: Options):
       outcome: signal.aborted ? "cancelled" : accepted ? "succeeded" : "failed",
       elapsedMs: Math.round(performance.now() - start),
       usage: answer.usage,
+      ...(answer.estimate && { estimate: answer.estimate }),
     };
     await recordAttempt(db, attempt);
     return accepted;
@@ -147,19 +183,21 @@ export async function run(db: Client, job: Material, options: Options) {
       if (prior) return { ...(await show(db, prior.id)), reused: true };
     }
     const id = randomUUID();
+    const kind = scope.pr === undefined ? "local_review" : "review";
     await db.query(
       `WITH reservation AS (
-      INSERT INTO telemetry.runs(id,kind,pr,head_sha) VALUES ($1,'review',$2,$3) RETURNING id
+      INSERT INTO telemetry.runs(id,kind,pr,head_sha) VALUES ($1,$6,$2,$3) RETURNING id
     ) INSERT INTO review.jobs(id,fingerprint,scope) SELECT id,$4,$5 FROM reservation`,
-      [id, scope.pr, scope.head, fingerprint, scope],
+      [id, scope.pr ?? null, scope.head, fingerprint, scope, kind],
     );
     try {
       const result = await analyze(db, id, job, options);
       await db.query("INSERT INTO review.reports(id,result) VALUES ($1,$2)", [id, result]);
       return { ...(await show(db, id)), reused: false };
     } catch {
+      const command = kind === "local_review" ? "sentinela review" : "npm run review --";
       throw new SetupError(
-        `Review ${id} could not be saved or read. Charges may apply. Check the ledger and npm run review -- show ${id} before an explicit --rerun.`,
+        `Review ${id} could not be saved or read. Charges may apply. Check the ledger and ${command} show ${id} before an explicit --rerun.`,
       );
     }
   } catch (error) {

@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import type { Client } from "pg";
 import { SetupError } from "../config.ts";
-import { type Mode, material, type Selection } from "./material.ts";
-import { run, show } from "./run.ts";
+import type { Mode, Selection } from "./material.ts";
+import { ReviewService, repository, saved } from "./service.ts";
 
 const usage =
   "Usage: npm run review -- PR_NUMBER TARGET_SHA HEAD_SHA [--context | --compare] [--qa FILE] [--live [--rerun]]; or npm run review -- show RUN_UUID.";
@@ -16,7 +17,7 @@ Default: local preflight only. Use 40-character lowercase Git SHAs.
 show reads one private report. See docs/review.md for coverage and retry guidance.`;
 const oid = /^[a-f0-9]{40}$/;
 
-function credential() {
+export function credential() {
   try {
     const value = parseEnv(readFileSync(".env", "utf8")).AI_GATEWAY_API_KEY;
     if (value && /^[!-~]{1,512}$/.test(value)) return value;
@@ -72,58 +73,30 @@ export function parseReview(args: string[]) {
   return { selection, live, rerun };
 }
 
-type Report = Awaited<ReturnType<typeof show>> & { reused?: boolean };
-const recovery = {
-  access: "Verify the local Gateway key and model access.",
-  timeout: "The Gateway deadline expired. Check service status.",
-  "rate-limit": "Wait for the Gateway rate limit to clear.",
-  transport: "Check connectivity and Gateway availability.",
-  response: "No valid completed review. Check the model, input size and protocol.",
-};
-
-function partial({ scope: { coverage: c } }: Report) {
-  return Boolean(
-    c.excludedFiles ||
-      c.omittedFiles ||
-      c.unqueriedPaths ||
-      c.unmapped ||
-      c.broadenedBy?.some((reason) => reason !== "global") ||
-      c.flows?.some((flow) => flow.gaps) ||
-      (c.queries && !c.citations?.length) ||
-      (typeof c.browser === "object" && c.browser.status === "inconclusive"),
-  );
+export function exitStatus(status: string) {
+  if (status === "cancelled") process.exitCode = 130;
+  else if (["partial", "incomplete"].includes(status)) process.exitCode = 2;
 }
 
-function summarize(reports: Report[], cancelled = false) {
-  const failed = reports.some((r) => r.status !== "reviewed");
-  const limited = reports.some(partial);
-  const status = cancelled ? "cancelled" : failed ? "incomplete" : limited ? "partial" : "reviewed";
-  if (cancelled) process.exitCode = 130;
-  else if (failed || limited) process.exitCode = 2;
-  const next = cancelled
-    ? "Check recorded attempts before retrying. An explicit --rerun can incur charges."
-    : reports.some((r) => r.status === "unreviewable")
-      ? "No eligible changed lines. Inspect the diff locally; no model called."
-      : failed
-        ? "Check the ledger and each arm’s recovery guidance. Wait for active jobs. Retry only the failed arm with --live --rerun; charges may apply."
-        : "Inspect findings and coverage manually. Not release approval. No GitHub action taken.";
-  return {
-    status,
-    next,
-    comparison: reports.map((report) => ({
-      id: report.id,
-      mode: report.mode,
-      status: report.status,
-      partialCoverage: partial(report),
-      failure: report.failure,
-      recovery: report.failure && recovery[report.failure],
-      elapsedMs: report.elapsedMs,
-      reused: report.reused,
-      recordedCalls: report.attempts.length,
-      findings: report.findings.length,
-    })),
-    reports,
+export async function withSignals<T extends { status: string }>(
+  execute: (signal: AbortSignal) => Promise<T>,
+) {
+  const controller = new AbortController();
+  const stop = () => {
+    controller.abort();
+    process.exitCode = 130;
+    console.error("Cancelling review; checking the ledger…");
   };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  try {
+    const result = await execute(controller.signal);
+    if (!controller.signal.aborted) exitStatus(result.status);
+    return result;
+  } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
 }
 
 export function prepareReview(args: string[]) {
@@ -135,39 +108,23 @@ export function prepareReview(args: string[]) {
       throw new SetupError(
         `Unexpected argument after RUN_UUID. Remove extra arguments; show is read-only. ${usage}`,
       );
-    return async (db: Client) => summarize([await show(db, id)]);
+    return async (db: Client) => withSignals(() => saved(db, id));
   }
   const { selection, live, rerun } = parseReview(args);
-  const key = live ? credential() : undefined;
+  const policy = live
+    ? { live: true as const, key: credential(), rerun }
+    : { live: false as const };
   return async (db: Client) => {
     console.error("Preparing local shadow review…");
-    const jobs = await material(db, selection);
-    if (!key)
-      return {
-        status: "preflight only, not reviewed",
-        next: jobs[0]?.input.lines.length
-          ? "Inspect the pinned scope. Only after approval for source transfer and charges, set AI_GATEWAY_API_KEY in .env and repeat with --live."
-          : "No eligible changed lines. Inspect the diff locally.",
-        scopes: jobs.map(({ scope, fingerprint }) => ({ ...scope, fingerprint })),
-      };
-    const controller = new AbortController();
-    const stop = () => {
-      controller.abort();
-      process.exitCode = 130;
-      console.error("Cancelling review; checking the ledger…");
-    };
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
-    const reports = [];
-    try {
-      for (const job of jobs) {
-        if (controller.signal.aborted) break;
-        reports.push(await run(db, job, { key, signal: controller.signal, rerun }));
-      }
-      return summarize(reports, controller.signal.aborted);
-    } finally {
-      process.off("SIGINT", stop);
-      process.off("SIGTERM", stop);
-    }
+    return withSignals((signal) =>
+      new ReviewService(db).execute({
+        ...selection,
+        origin: "pr",
+        repository,
+        requestId: randomUUID(),
+        signal,
+        policy,
+      }),
+    );
   };
 }

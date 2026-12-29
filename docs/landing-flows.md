@@ -7,6 +7,7 @@ Source: `~/kipperacademy-landing`, local `origin/main` at `bc75dddcab875fe8b6e5c
 - Every PR gets review and a desktop/mobile home smoke check: load `/`, reach `#preco`, inspect the enrollment destination and confirm no analytics before consent. Use fresh storage and intercepted destinations.
 - Expand checks through changed modules, importers, shared components, routes and tests. Priorities guide order, not whether an affected flow is required. A change to `src/layouts/Base.astro` or global styling calls for broad coverage across page families. For unmapped changes, broaden coverage and flag the mapping gap.
 - Each execution records flow ID, revision, fixture, viewport, steps, expected and observed results, and redacted evidence. Distinguish pass, fail, not run and inconclusive. Reproduce suspected regressions on the base under the same conditions.
+- The [revision profiles](../src/index/profiles.ts) extend the baseline F23 mapping with `/llms.txt`, `src/modules/landing/support.ts`, `scripts/ci/smoke.ts` and `tests/seo/e2e/llms.spec.ts`. Check public contact links against the support page.
 - Source paths in the tables are relative to `src/`. Test paths are relative to `tests/`. A test is an anchor, not proof that it covers every scenario.
 
 ## P0 — Purchase, trust, learning continuity and publication
@@ -23,6 +24,8 @@ Source: `~/kipperacademy-landing`, local `origin/main` at `bc75dddcab875fe8b6e5c
 | F08 | Build a valid published snapshot, then exercise invalid or missing release fixtures. Reject invalid content rather than silently replacing the live release with seed data. Do not publish. | `modules/publishing/`, `../scripts/build/prepare.ts` | `publishing/published-snapshot.test.ts`, `publishing/build.test.ts` |
 
 ### First sandbox acceptance scenario: F01–F03
+
+The pinned source selects the scenario before the browser opens. The steps below describe `club-offer`. For revisions with the historical `academyCheckoutUrl` template ending in `/entrar` and no `club-offer.ts`, [the legacy profile](../src/index/profiles.ts) follows **Preço** in the desktop header or mobile menu to `#preco`, checks R$ 1.057 cash, 12 × R$ 98 and the FAQ total of R$ 1.176, and intercepts `/entrar`. Repeated accepted clicks may share the same session ID and timestamp. After revocation the outgoing URL must be clean even if a prior click changed the link. The driver never falls back after a missing selector. Compare with the merge base only under the same scenario. The planner lists unavailable feature families separately as `inactive` when neither tree has their implementation or tests.
 
 Use `CLUB_OFFER_MODE=fixture`, a local collector stub and fresh browser contexts at 1440 × 900 and 390 × 844. Intercept checkout before any external navigation. Read the landing-side contract in `docs/checkout-handoff.md`.
 

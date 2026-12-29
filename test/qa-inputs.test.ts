@@ -4,19 +4,48 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { SetupError } from "../src/config.ts";
+import { sameDependencies } from "../src/qa/dependencies.ts";
 import { inputs } from "../src/qa/inputs.ts";
 import { landing } from "./landing.ts";
 
-const lockDigest = "db9f7187ce48c698a6bf306f55abeccd545f3d64194ecced0d5d042cdeea0e9f";
-const dependencies = { "package.json": "synthetic package", "package-lock.json": "synthetic lock" };
-
-const workspaceLock = "cd52af70b5193443a60af1696507016a69ae4ff5387c918647e068025c3c09d8";
 const workspaceManifest = "scripts/domutils-compat/package.json";
-const workspaceDependencies = {
-  "package.json": "synthetic workspace package",
-  "package-lock.json": "synthetic workspace lock",
-  [workspaceManifest]: "synthetic workspace manifest",
+const root = {
+  name: "kipperacademy-landing",
+  version: "0.1.0",
+  dependencies: { fixture: "^1.0.0" },
 };
+const tarball = {
+  version: "1.0.0",
+  resolved: "https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz",
+  integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
+};
+const lock = {
+  name: root.name,
+  version: root.version,
+  lockfileVersion: 3,
+  packages: { "": root, "node_modules/fixture": tarball },
+};
+const dependencies = {
+  "package.json": JSON.stringify({ ...root, private: true }),
+  "package-lock.json": JSON.stringify(lock),
+};
+const lockDigest = crypto.hash("sha256", dependencies["package-lock.json"]);
+const child = { name: "domutils", version: "4.1.2-compat.0" };
+const parent = { ...root, workspaces: ["scripts/domutils-compat"] };
+const workspaceDependencies = {
+  "package.json": JSON.stringify({ ...parent, private: true }),
+  "package-lock.json": JSON.stringify({
+    ...lock,
+    packages: {
+      ...lock.packages,
+      "": parent,
+      "scripts/domutils-compat": child,
+      "node_modules/domutils": { link: true, resolved: "scripts/domutils-compat" },
+    },
+  }),
+  [workspaceManifest]: JSON.stringify({ ...child, private: true }),
+};
+const workspaceLock = crypto.hash("sha256", workspaceDependencies["package-lock.json"]);
 const workspaceScript = "scripts/domutils-compat/index.js";
 const installed = "public/assets/materials/setup/codex-instalado.webp";
 const login = "public/assets/materials/setup/codex-login.webp";
@@ -68,20 +97,6 @@ function approveFixture(t: TestContext, document = dictionary[inventoryPath]) {
   const hash = crypto.hash;
   const entries = Object.entries({ ...dictionary, [inventoryPath]: document });
   const digests = new Map([
-    [
-      dependencies["package.json"],
-      "96569342519d9d7f62ae364078e0ec25a1d7ec704d1db5466e93cc62277a46fa",
-    ],
-    [dependencies["package-lock.json"], lockDigest],
-    [
-      workspaceDependencies["package.json"],
-      "7c7aedaaa8d3032fded9c5aa61a2842b13f0102550884fed5b0c202076c22956",
-    ],
-    [workspaceDependencies["package-lock.json"], workspaceLock],
-    [
-      workspaceDependencies[workspaceManifest],
-      "11a60b53035798d6f7089a7891aae5a8ae41a7a4acf6f4a88b06a4c0a5142352",
-    ],
     [
       JSON.stringify(Object.keys(dictionary)),
       "b12e2b63d5a51a0dcb19cdc91295b761f77ac577b17a25db9a1636aaf60c39e3",
@@ -180,17 +195,145 @@ test("inputs separates approved dependencies and preserves pinned fixture and bi
   for (const path of files) assert.equal(actual.get(path)?.toString(), `fixture ${path}`);
 });
 
-test("inputs requires both exact SHA-256 pins, required build inputs and an immutable commit", (t) => {
+test("inputs validates committed npm JSON and still requires essential build inputs", (t) => {
   const { repo, commit } = landing(t);
   const sha = commit(dependencies);
   assert.throws(() => inputs(repo, "origin/main"), /full lowercase Git object ID/);
-  assert.throws(() => inputs(repo, sha), /package\.json.*maintainer.*review/);
-  approveFixture(t);
   assert.throws(() => inputs(repo, sha), /Missing required landing QA input/);
   const changed = commit({ "package-lock.json": "synthetic lock\n" });
-  assert.throws(() => inputs(repo, changed), /package-lock\.json.*maintainer.*review/);
+  assert.throws(() => inputs(repo, changed), /Invalid package-lock\.json/);
   const missing = commit({ "package.json": null });
-  assert.throws(() => inputs(repo, missing), /package\.json.*maintainer.*review/);
+  assert.throws(() => inputs(repo, missing), /Missing package\.json/);
+});
+
+test("accept older projects, formatting and new registry versions; replay requires the same manifests", (t) => {
+  const { repo, commit } = landing(t);
+  commit(fixture);
+  const base = inputs(
+    repo,
+    commit({
+      "content/skills.json": null,
+      "scripts/build/published-snapshot.ts": null,
+      "scripts/build/current-release.ts": null,
+      "scripts/build/uploaded-images.ts": null,
+    }),
+  );
+  const next = inputs(
+    repo,
+    commit({
+      "package.json": JSON.stringify(
+        { ...root, private: true, scripts: { build: "other" } },
+        null,
+        2,
+      ),
+    }),
+  );
+  assert.equal(base.lockDigest, next.lockDigest);
+  assert.ok(!sameDependencies(base, next));
+  const updated = JSON.stringify(
+    {
+      ...lock,
+      packages: {
+        "": root,
+        "node_modules/fixture": {
+          ...tarball,
+          version: "1.2.0",
+          resolved: tarball.resolved.replace("1.0.0", "1.2.0"),
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const head = inputs(repo, commit({ "package-lock.json": updated }));
+  assert.equal(head.lockDigest, crypto.hash("sha256", updated));
+  assert.ok(!sameDependencies(head, next));
+  assert.ok(sameDependencies(head, inputs(repo, commit({ "src/index.ts": "other" }))));
+  const skills = commit({ "src/modules/skills/catalog.ts": "catalog" });
+  assert.throws(() => inputs(repo, skills), /content\/skills\.json/);
+  const release = commit({
+    "src/modules/skills/catalog.ts": null,
+    "scripts/build/prepare.ts": "import './current-release';",
+  });
+  assert.throws(() => inputs(repo, release), /current-release/);
+});
+
+test("support scoped npm aliases and verify the actual tarball name", (t) => {
+  const { repo, commit } = landing(t);
+  const alias = { ...root, dependencies: { fixture: "npm:@scope/real@^1.0.0" } };
+  const entry = {
+    ...tarball,
+    name: "@scope/real",
+    resolved: "https://registry.npmjs.org/@scope/real/-/real-1.0.0.tgz",
+  };
+  const locked = (resolved: string) =>
+    JSON.stringify({
+      ...lock,
+      packages: { "": alias, "node_modules/fixture": { ...entry, resolved } },
+    });
+  const sha = commit({
+    ...fixture,
+    "package.json": JSON.stringify({ ...alias, private: true }),
+    "package-lock.json": locked(entry.resolved),
+  });
+  assert.equal(inputs(repo, sha).dependencies.length, 2);
+  const changed = commit({ "package-lock.json": locked(tarball.resolved) });
+  assert.throws(() => inputs(repo, changed), /canonical HTTPS/);
+});
+
+test("reject unsafe npm sources, integrity, paths and stale declarations before transfer", (t) => {
+  const { repo, commit } = landing(t);
+  commit(fixture);
+  function reject(pkg: unknown, locked: unknown) {
+    const sha = commit({
+      "package.json": JSON.stringify(pkg),
+      "package-lock.json": JSON.stringify(locked),
+    });
+    assert.throws(
+      () => inputs(repo, sha),
+      (e) => e instanceof SetupError && !e.message.includes("marker"),
+    );
+  }
+  const pkg = { ...root, private: true };
+  for (const patch of [
+    { resolved: "https://registry.npmjs.org.marker.invalid/fixture/-/fixture-1.0.0.tgz" },
+    { resolved: `${tarball.resolved}?marker` },
+    { resolved: "file:../marker" },
+    { resolved: "git+https://example.org/marker" },
+    { integrity: undefined },
+    { integrity: "sha512-marker==" },
+    { link: true },
+    { _resolved: "file:marker" },
+    { bin: { cli: "../marker" } },
+    { dependencies: { child: "github:marker/repo" } },
+    { optionalDependencies: { foo: "file:marker" } },
+    { version: "2.0.0", resolved: tarball.resolved.replace("1.0.0", "2.0.0") },
+  ])
+    reject(pkg, {
+      ...lock,
+      packages: { "": root, "node_modules/fixture": { ...tarball, ...patch } },
+    });
+  for (const spec of [
+    "file:marker",
+    "https://registry.npmjs.org/marker",
+    "npm:foo@file:marker",
+    "git+ssh://marker",
+    "marker/repo",
+    "latest",
+  ]) {
+    const manifest = { ...root, dependencies: { fixture: spec } };
+    reject(
+      { ...manifest, private: true },
+      { ...lock, packages: { ...lock.packages, "": manifest } },
+    );
+  }
+  reject(pkg, { ...lock, lockfileVersion: 2 });
+  reject(pkg, { ...lock, packages: { ...lock.packages, "node_modules/../marker": tarball } });
+  reject({ ...pkg, overrides: { fixture: { child: "file:marker" } } }, lock);
+  reject({ ...pkg, dependencies: { fixture: "^2.0.0" } }, lock);
+  reject({ ...pkg, workspaces: ["scripts/*"] }, lock);
+  reject({ ...pkg, packageManager: "pnpm@marker" }, lock);
+  reject({ ...pkg, scripts: { build: "Bearer marker12345678" } }, lock);
 });
 
 function unsupported(error: unknown) {
@@ -211,7 +354,7 @@ const acquisition = Object.fromEntries(
   Object.keys(acquisitionPins).map((path) => [path, offline(path)]),
 );
 
-test("inputs allows only reviewed manifests and lock during workspace installation", (t) => {
+test("inputs allows only validated manifests and lock during workspace installation", (t) => {
   approveFixture(t);
   const { repo, commit } = landing(t);
   const base = commit({

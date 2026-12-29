@@ -6,7 +6,12 @@ import { Sandbox, type Session, type Snapshot } from "@vercel/sandbox";
 import type { Client } from "pg";
 import { type Attempt, recordAttempt, startRun } from "../accounting.ts";
 import { SetupError } from "../config.ts";
+import type { Scenario } from "../index/profiles.ts";
+import { sameDependencies } from "./dependencies.ts";
+import { gallery } from "./gallery.ts";
+import type { Plan, Target } from "./goal.ts";
 import type { inputs } from "./inputs.ts";
+import { compareRuns } from "./regression.ts";
 import { bootstrap, CommandFailure, exercise, image, type Progress } from "./sandbox.ts";
 import { transport } from "./transport.ts";
 
@@ -165,7 +170,7 @@ function bootstrapHelp(step: string) {
     case "dependency-transfer":
       return "Check that the sandbox can create a fresh writable landing directory and receive manifest files before retrying.";
     case "dependency-install":
-      return "Check the reviewed workspace manifests, lockfile and registry access before retrying.";
+      return "Check the root and workspace manifests, lockfile and registry access before retrying.";
     default:
       return "Check Vercel access, quota and snapshot support before retrying.";
   }
@@ -173,16 +178,23 @@ function bootstrapHelp(step: string) {
 
 export async function runLive(
   job: Job,
-  pr: number,
+  scopeRun: number | { runId: string; driver: Buffer; target?: Target },
   head: string,
   base: string,
   bundle: Bundle,
   baseInputs: () => Bundle,
-  scope: object,
+  scope: Record<string, unknown> & {
+    scenario?: Scenario;
+    baseScenario?: Scenario;
+    planning?: { attempt: string; plan: Plan | null };
+  },
 ) {
+  if (typeof scopeRun !== "number" && "pr" in scope)
+    throw new SetupError("Local QA cannot include a PR number.");
   const dir = await mkdtemp(join(tmpdir(), "sentinela-qa-"));
   console.error(`Private QA evidence: ${dir}`);
-  const snapshotRun = await startRun(job.db, { kind: "snapshot" });
+  const snapshotRun =
+    typeof scopeRun === "number" ? await startRun(job.db, { kind: "snapshot" }) : scopeRun.runId;
   const tools = await attempt(
     job,
     dir,
@@ -192,11 +204,17 @@ export async function runLive(
     (vm, signal, progress) => bootstrap(vm, bundle, signal, progress),
   );
   const shared = tools.result;
-  const common = { ...scope, pr, dir, snapshotAttempt: tools.id, snapshotName: tools.name };
+  const common = {
+    ...scope,
+    ...(typeof scopeRun === "number" && { pr: scopeRun }),
+    dir,
+    snapshotAttempt: tools.id,
+    snapshotName: tools.name,
+  };
   async function save<T extends { status: string; cleanup: boolean; next: string }>(summary: T) {
     const { status, cleanup, next, ...details } = summary;
     const report = {
-      status,
+      status: job.cancel.aborted ? "inconclusive" : status,
       cleanup,
       next: job.cancel.aborted
         ? "Cancelled. Check the recorded attempts and reconcile Vercel resources before retrying."
@@ -204,6 +222,7 @@ export async function runLive(
       ...(!shared && { stoppedAt: tools.step, exitCode: tools.exitCode }),
       ...common,
       ...details,
+      ...(typeof scopeRun !== "number" && { cancelled: job.cancel.aborted }),
     };
     await writeFile(join(dir, "report.json"), `${JSON.stringify(report, null, 2)}\n`, {
       mode: 0o600,
@@ -228,7 +247,17 @@ export async function runLive(
       runId,
       `qa_${side}`,
       shared.snapshot.snapshotId,
-      (vm, signal, progress) => exercise(vm, source, folder, signal, progress),
+      (vm, signal, progress) =>
+        exercise(
+          vm,
+          source,
+          folder,
+          signal,
+          progress,
+          typeof scopeRun === "number" ? undefined : scopeRun.driver,
+          scope.scenario,
+          typeof scopeRun === "number" ? undefined : scopeRun.target,
+        ),
     );
     return {
       sha,
@@ -245,16 +274,23 @@ export async function runLive(
   let baseRun: Review | undefined;
   try {
     if (cleanup && !job.cancel.aborted) {
-      const runId = await startRun(job.db, { kind: "review", pr, headSha: head });
+      const runId =
+        typeof scopeRun === "number"
+          ? await startRun(job.db, { kind: "review", pr: scopeRun, headSha: head })
+          : scopeRun.runId;
       headRun = await review(runId, "head", head, bundle);
-      if (headRun.status !== "pass" && headRun.cleanup && !job.cancel.aborted) {
+      if (
+        (typeof scopeRun !== "number" || headRun.status !== "pass") &&
+        headRun.cleanup &&
+        !job.cancel.aborted
+      ) {
         let source: Bundle | undefined;
         try {
           source = baseInputs();
         } catch (error) {
           if (!(error instanceof SetupError)) throw error;
         }
-        if (source && source.lockDigest === bundle.lockDigest)
+        if (source && scope.scenario === scope.baseScenario && sameDependencies(source, bundle))
           baseRun = await review(runId, "base", base, source);
       }
     }
@@ -267,16 +303,32 @@ export async function runLive(
   }
   cleanup = cleanup && (headRun?.cleanup ?? true) && (baseRun?.cleanup ?? true);
   const status = cleanup && !job.cancel.aborted && headRun ? headRun.status : "inconclusive";
+  let regression =
+    typeof scopeRun !== "number" && scope.planning
+      ? compareRuns(baseRun, headRun, scope.planning.plan, cleanup && !job.cancel.aborted)
+      : undefined;
+  const hasGallery =
+    regression &&
+    scope.planning &&
+    (await gallery(dir, base, head, scope.planning.plan, regression).then(
+      () => true,
+      () => false,
+    ));
+  // Cancellation can arrive while the private gallery is being written.
+  if (job.cancel.aborted && regression && scope.planning)
+    regression = compareRuns(baseRun, headRun, scope.planning.plan, false);
   return save({
     status,
     cleanup,
     versions: shared.versions,
     headRun,
+    ...(regression && { regression }),
+    ...(hasGallery && { gallery: "index.html" }),
     baseRun: baseRun ?? {
       status: "not run",
       reason: job.cancel.aborted
         ? "Cancelled"
-        : headRun?.status === "pass"
+        : typeof scopeRun === "number" && headRun?.status === "pass"
           ? "No unexpected result"
           : !headRun?.cleanup
             ? "Cleanup unconfirmed"

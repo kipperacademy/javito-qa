@@ -14,9 +14,19 @@ async function main() {
   process.umask(0o077);
   const fault = process.argv[2] ?? "none";
   if (
-    !["none", "early", "reuse", "loader", "price", "premature", "gesture", "revoked"].includes(
-      fault,
-    ) ||
+    ![
+      "none",
+      "early",
+      "reuse",
+      "loader",
+      "price",
+      "premature",
+      "gesture",
+      "revoked",
+      "legacy",
+      "legacy-revoked",
+      "legacy-price",
+    ].includes(fault) ||
     process.argv.length > 3
   )
     throw Error();
@@ -51,17 +61,23 @@ async function main() {
           endpoint,
           device,
           port,
+          fault.startsWith("legacy") ? "legacy-entry" : "club-offer",
         ]);
         const result = evidence(driver.stdout);
-        for (const page of result.captures) {
-          await screenshot(
-            createReadStream(join(cwd, `${page}.png`)),
-            device,
-            dir,
-            `${device}-${page}.png`,
-          );
+        const images = [];
+        async function copy(page) {
+          const file = createReadStream(join(cwd, `${page}.png`));
+          images.push(await screenshot(file, device, dir, `${device}-${page}.png`));
         }
-        results.push({ device, viewport: viewports[device], ...result });
+        for (const page of result.captures) await copy(page);
+        if (result.failureCapture) {
+          try {
+            await copy(result.failureCapture);
+          } catch {
+            delete result.failureCapture;
+          }
+        }
+        results.push({ device, viewport: viewports[device], ...result, images });
       } finally {
         await cli("close");
       }
@@ -81,7 +97,7 @@ async function main() {
 }
 main().catch(() => {
   console.error(
-    "Synthetic QA unavailable. Run npm ci and npx playwright install chromium, or set AGENT_BROWSER_EXECUTABLE_PATH to a trusted Chrome executable. Usage: npm run qa:fixture [-- early|reuse|loader|price|premature|gesture|revoked]",
+    "Synthetic QA unavailable. Run npm ci and npx playwright install chromium, or set AGENT_BROWSER_EXECUTABLE_PATH to a trusted Chrome executable. Usage: npm run qa:fixture [-- early|reuse|loader|price|premature|gesture|revoked|legacy|legacy-revoked|legacy-price]",
   );
   process.exitCode = 1;
 });

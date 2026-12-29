@@ -26,9 +26,9 @@ export function scrub(text: string): string {
   return maskProviders(sanitize(classified));
 }
 
-function project(path: string, raw: string) {
+function project(path: string, raw: string, local: boolean) {
   if (!raw) return [];
-  const safe = maskProviders(sanitizeSource(path, classify(raw)));
+  const safe = maskProviders(sanitizeSource(path, classify(raw), local ? "retain" : "mask"));
   if (!safe || safe.endsWith("\n") !== raw.endsWith("\n")) return;
   const lines = safe.split(/\r?\n/);
   if (lines.length !== raw.split("\n").length) return;
@@ -36,7 +36,12 @@ function project(path: string, raw: string) {
   return lines;
 }
 
-function changedLines(path: string, before: string, after: string): Line[] | undefined {
+function changedLines(
+  path: string,
+  before: string,
+  after: string,
+  local: boolean,
+): Line[] | undefined {
   for (const raw of [before, after]) {
     if (Buffer.byteLength(raw) > 256 * 1024 || /\r(?!\n)|[\f\u2028\u2029]/.test(raw)) return;
     const rows = raw.split("\n");
@@ -46,8 +51,8 @@ function changedLines(path: string, before: string, after: string): Line[] | und
   // identical text, which would move an anchor onto an unchanged occurrence.
   const diff = diffLines(before, after, { maxEditLength: 1024 });
   if (!diff) return;
-  const base = project(path, before);
-  const head = project(path, after);
+  const base = project(path, before, local);
+  const head = project(path, after, local);
   if (!base || !head) return;
   if (base.length === head.length && base.every((line, i) => line === head[i])) return;
 
@@ -79,6 +84,7 @@ export function patch(
   base: string,
   head: string,
   changes: ReturnType<LandingGit["changes"]>,
+  local = false,
 ): { lines: Line[]; omittedFiles: number } {
   const lines: Line[] = [];
   // The caller reports changes.excluded separately. Admit whole files only.
@@ -109,7 +115,7 @@ export function patch(
       if (before === undefined || after === undefined) continue;
       let file: Line[] | undefined;
       try {
-        file = changedLines(path, before, after);
+        file = changedLines(path, before, after, local);
       } catch {
         // A failed privacy pass must never fall back to the raw diff.
         continue;

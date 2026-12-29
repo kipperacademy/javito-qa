@@ -1,22 +1,12 @@
 import { isUtf8 } from "node:buffer";
 import crypto from "node:crypto";
-import { SetupError } from "../config.ts";
 import type { LandingGit } from "../index/git.ts";
 import { eligible } from "../index/privacy.ts";
+import { UnsupportedInput, validateDependencies, workspace } from "./dependencies.ts";
 
-// Registry access is limited to one complete reviewed manifest/lock set.
-// bc75dddcab875fe8b6e5c00c79f7b3b52e560f75 and PR51.
-const legacy = {
-  manifest: "96569342519d9d7f62ae364078e0ec25a1d7ec704d1db5466e93cc62277a46fa",
-  lockDigest: "db9f7187ce48c698a6bf306f55abeccd545f3d64194ecced0d5d042cdeea0e9f",
-};
-// PR70: 7cf661e5002ebd2b1a3da011d51b87b179855034 and ae7fa79c43e7d41f585efa46cd109c01abb00325.
-const workspace = {
-  manifest: "7c7aedaaa8d3032fded9c5aa61a2842b13f0102550884fed5b0c202076c22956",
-  lockDigest: "cd52af70b5193443a60af1696507016a69ae4ff5387c918647e068025c3c09d8",
-  domutils: "11a60b53035798d6f7089a7891aae5a8ae41a7a4acf6f4a88b06a4c0a5142352",
-};
-const workspaceManifest = "scripts/domutils-compat/package.json";
+export { UnsupportedInput };
+
+const workspaceManifest = `${workspace}/package.json`;
 
 // Offline only, including the implementation behind npm's workspace link.
 const buildPins = new Map([
@@ -87,6 +77,14 @@ function dictionaryInput(path: string) {
 const dictionaryPaths = "b12e2b63d5a51a0dcb19cdc91295b761f77ac577b17a25db9a1636aaf60c39e3";
 const dictionaryDigest = "4bb690cf6ca70744049bce95a35482e1d72933225b41f627d35e4478e9c77c43";
 
+// Older branches predate the skills catalog and release pipeline. Transfer
+// these inputs only when present; require them when the project uses them.
+const skills = "content/skills.json";
+const releaseHelpers = [
+  "scripts/build/current-release.ts",
+  "scripts/build/published-snapshot.ts",
+  "scripts/build/uploaded-images.ts",
+];
 const required = new Set([
   "astro.config.mjs",
   "playwright.config.ts",
@@ -94,16 +92,12 @@ const required = new Set([
   "vitest.config.ts",
   "content/assets.json",
   "content/published.json",
-  "content/skills.json",
   "content/source/video-credits.json",
   "scripts/env.mjs",
   "scripts/serve.mjs",
   "scripts/build/bundle-inventory.mjs",
-  "scripts/build/current-release.ts",
   "scripts/build/finalize.ts",
   "scripts/build/prepare.ts",
-  "scripts/build/published-snapshot.ts",
-  "scripts/build/uploaded-images.ts",
   "scripts/ci/audit-artifact.ts",
   "scripts/ci/bundle-budget.ts",
   "scripts/ci/evidence-redaction.mjs",
@@ -122,13 +116,15 @@ const required = new Set([
 ]);
 
 function pinError(group: "dictionary" | "build" | "acquisition") {
-  return new SetupError(
+  return new UnsupportedInput(
     `Missing, changed or unsupported ${group} inputs. A maintainer must review the offline pins before QA.`,
   );
 }
 
 function unsupported() {
-  return new SetupError("Unsafe or unsupported landing QA input. Review the tracked build inputs.");
+  return new UnsupportedInput(
+    "Unsafe or unsupported landing QA input. Review the tracked build inputs.",
+  );
 }
 
 function selected(path: string): boolean {
@@ -140,6 +136,8 @@ function selected(path: string): boolean {
     acquisitionPins.has(path) ||
     dictionaryInput(path) ||
     required.has(path) ||
+    path === skills ||
+    releaseHelpers.includes(path) ||
     path === "content/publication.json"
   )
     return true;
@@ -243,25 +241,26 @@ export function inputs(git: LandingGit, sha: string) {
   const blobs = git.binaryBlobs([...paths.values()]);
   const dependencies: Input[] = [];
   const files: Input[] = [];
-  function dependency(path: string, expected: string) {
+  function dependency(path: string) {
     const content = blobs.get(paths.get(path) ?? "");
-    if (!content || crypto.hash("sha256", content) !== expected)
-      throw new SetupError(
-        `Missing or changed ${path}. A maintainer must review and update the dependency pins before QA.`,
+    if (!content)
+      throw new UnsupportedInput(
+        `Missing ${path}. Commit the npm manifests and lockfile before QA.`,
       );
+    validate(path, content);
     dependencies.push({ path, content });
     paths.delete(path);
+    return content;
   }
-  const root = blobs.get(paths.get("package.json") ?? "");
-  const pins = root && crypto.hash("sha256", root) === workspace.manifest ? workspace : legacy;
-  dependency("package.json", pins.manifest);
-  dependency("package-lock.json", pins.lockDigest);
+  const root = dependency("package.json");
+  const lockfile = dependency("package-lock.json");
+  const child = paths.has(workspaceManifest) ? dependency(workspaceManifest) : undefined;
+  validateDependencies(root, lockfile, child);
   const acquisition =
     [...acquisitionPins.keys()].some((path) => paths.has(path)) ||
     paths.has("tests/analytics/acquisition-cli.test.ts") ||
     paths.has("tests/analytics/traffic-quality.test.ts");
-  if (pins === workspace) {
-    dependency(workspaceManifest, workspace.domutils);
+  if (child) {
     function digest(path: string) {
       const content = blobs.get(paths.get(path) ?? "");
       return content && crypto.hash("sha256", content);
@@ -274,14 +273,21 @@ export function inputs(git: LandingGit, sha: string) {
     if (crypto.hash("sha256", JSON.stringify(entries)) !== dictionaryDigest)
       throw pinError("dictionary");
   } else if (
-    paths.has(workspaceManifest) ||
     dictionary.length ||
     acquisition ||
     [...buildPins.keys()].some((path) => paths.has(path))
   )
     throw unsupported();
-  for (const path of required) {
-    if (!paths.has(path)) throw new SetupError(`Missing required landing QA input: ${path}.`);
+  const needed = new Set(required);
+  if (paths.has("src/modules/skills/catalog.ts")) needed.add(skills);
+  const prepare = blobs.get(paths.get("scripts/build/prepare.ts") ?? "")?.toString();
+  if (
+    releaseHelpers.some((path) => paths.has(path)) ||
+    /\.\/(?:current-release|published-snapshot|uploaded-images)\b/.test(prepare ?? "")
+  )
+    for (const path of releaseHelpers) needed.add(path);
+  for (const path of needed) {
+    if (!paths.has(path)) throw new UnsupportedInput(`Missing required landing QA input: ${path}.`);
   }
   for (const [path, id] of paths) {
     const content = blobs.get(id);
@@ -289,5 +295,5 @@ export function inputs(git: LandingGit, sha: string) {
     validate(path, content);
     files.push({ path, content: path === inventoryPath ? inventory(content) : content });
   }
-  return { dependencies, files, lockDigest: pins.lockDigest };
+  return { dependencies, files, lockDigest: crypto.hash("sha256", lockfile) };
 }

@@ -7,7 +7,7 @@ import { chunkLimit, parseFile } from "./parse.ts";
 import { sanitize, sanitizeSource } from "./privacy.ts";
 
 // Bump for changes to parsing, source selection, sanitization or resolution.
-const PARSER = "landing-v16";
+const PARSER = "landing-v17";
 export const revision = (sha: string) => `${PARSER}:${sha}`;
 const hash = (...parts: string[]) =>
   createHash("sha256")
@@ -154,7 +154,7 @@ export async function buildRevision(db: Client, git: LandingGit, sha: string) {
           f.path === "content/published.json" ? raw : sanitizeSource(f.path, raw),
           chunkLimit - total - chunks.length,
         );
-        file.imports = result.imports.map(sanitize);
+        file.imports = result.imports.map((name) => sanitize(name));
         file.skipped = result.chunks.length === 0;
         parsed++;
         for (const [ordinal, chunk] of result.chunks.entries()) {

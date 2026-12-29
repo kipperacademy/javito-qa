@@ -56,10 +56,13 @@ async function main(command: string | undefined) {
   if (
     command === "costs" &&
     pr !== undefined &&
+    pr !== "--local" &&
     (!/^[1-9]\d{0,9}$/.test(pr) || Number(pr) > 2147483647 || process.argv.length > 4)
   ) {
     throw new SetupError("Expected one positive PR number, e.g. npm run costs -- 123.");
   }
+  if (command === "costs" && pr === "--local" && process.argv.length !== 4)
+    throw new SetupError("Usage: npm run costs -- --local");
   const client = await connect(config, command === "migrate" ? "admin" : "app");
   try {
     if (operation) {
@@ -69,17 +72,21 @@ async function main(command: string | undefined) {
       console.log(`Applied ${count} migration(s). Next: npm run db:check`);
     } else if (command === "costs") {
       const { rows } = await client.query(
-        pr
-          ? "SELECT * FROM telemetry.costs WHERE pr=$1 ORDER BY head_sha"
-          : "SELECT * FROM telemetry.costs ORDER BY kind,pr,head_sha",
-        pr ? [pr] : [],
+        pr === "--local"
+          ? "SELECT * FROM telemetry.costs WHERE kind='local_review' ORDER BY head_sha"
+          : pr
+            ? "SELECT * FROM telemetry.costs WHERE pr=$1 ORDER BY head_sha"
+            : "SELECT * FROM telemetry.costs ORDER BY kind,pr,head_sha",
+        pr && pr !== "--local" ? [pr] : [],
       );
       console.log(
         rows.length
           ? JSON.stringify(rows, null, 2)
-          : pr
-            ? "No attempts recorded for this PR. Run npm run costs for all attempts."
-            : "No attempts recorded yet. See README.md for run accounting.",
+          : pr === "--local"
+            ? "No local review attempts recorded yet."
+            : pr
+              ? "No attempts recorded for this PR. Run npm run costs for all attempts."
+              : "No attempts recorded yet. See README.md for run accounting.",
       );
     } else {
       await client.query("BEGIN");
